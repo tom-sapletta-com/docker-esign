@@ -147,6 +147,16 @@ docker-compose.yml
 pyproject.toml
 ```
 
+## Diagnostyka
+
+```bash
+make doctor    # sprawdza łańcuch: USB → pcscd → czytnik → karta → PKCS#11 → eDOSign
+```
+
+Wskazuje warstwę problemu (USB / sterownik / karta / moduł / aplikacja),
+więc nie mylisz błędu czytnika z błędem certyfikatu. Na Fedorze **nie** musisz
+naprawiać hostowego pcscd — kontener ma własny.
+
 ## Testy
 
 ```bash
