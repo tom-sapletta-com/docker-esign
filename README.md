@@ -128,9 +128,19 @@ make podpisgov
 # REST:    https://localhost:8640/rest/version   (powinno zwrócić wersję 1.5.5.4)
 # dialogi: http://localhost:6080/vnc.html
 ```
-Przepływ docelowy: otwórz **https://podpis.gov.pl** w przeglądarce → łączy się z
-`https://localhost:8640` (przekazane z kontenera) → PodpisGOV rozmawia z kartą;
-PIN wpisujesz w oknie dialogowym (noVNC) lub na PIN-padzie.
+**NIE otwieraj `localhost:8640` bezpośrednio** — to lokalny serwer, nie strona.
+Wszystkie endpointy poza `/rest/version` zwracają **401 Unauthorized** (z designu,
+NexU wymaga sesji z oficjalnego frontendu). Poprawny przepływ:
+
+1. **Zaufaj certyfikatowi** (jednorazowo): otwórz `https://localhost:8640/rest/version`,
+   zaakceptuj ostrzeżenie o certyfikacie (self-signed) — zobaczysz `{"version":"1.5.5.4"...}`.
+2. **Otwórz oficjalną stronę**: `https://podpis.gov.pl` — wykryje Twój lokalny
+   PodpisGOV (`localhost:8640`), wylistuje certyfikaty z karty, wybierzesz dokument.
+3. **PIN**: okno PIN (JavaFX) pojawi się na pulpicie kontenera → `http://localhost:6080/vnc.html`
+   (albo wpisujesz na PIN-padzie czytnika).
+
+> **401 / Whitelabel Error na `localhost:8640` = normalne.** Nie używasz tego portu
+> ręcznie — używa go strona podpis.gov.pl. Publiczny jest tylko `/rest/version`.
 
 > **Uwaga:** PodpisGOV możesz też uruchomić **bezpośrednio na hoście** (`bash gov/podpisgovpl/PodpisGOV`).
 > Jeśli to robisz, host trzyma port 8640 — wtedy nie uruchamiaj jednocześnie wersji
