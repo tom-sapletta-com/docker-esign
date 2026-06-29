@@ -1,9 +1,25 @@
-.env.example
-.idea/docker-esign.iml
-.idea/inspectionProfiles/Project_Default.xml
-.idea/inspectionProfiles/profiles_settings.xml
-.idea/modules.xml
-.idea/pyProjectModel.xml
-.idea/vcs.xml
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+*.egg
+
+# Test output PDFs (generated during tests)
+pdfs/output/
+pdfs/input/
+
+# IDE
+.idea/
+.vscode/
+
+# Env
 .env
 .env.local
+.env.example
+
+# Docker
+*.log

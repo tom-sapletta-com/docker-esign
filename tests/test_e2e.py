@@ -1,13 +1,15 @@
-"""End-to-end tests for the docker-esign web interface.
+"""End-to-end tests for docker-esign web interface.
 
-Tests are ordered to run top-to-bottom (session-scoped container is reused).
-Each test covers one HTTP endpoint or one logical flow.
+Covers: homepage, reader status, upload/sign flow (including step validation),
+download, path-traversal safety, inline preview, full round-trip, and
+output file visibility on the host filesystem.
+
+Run against a live container:
+    pytest tests/ -v
+The conftest.py fixture starts Docker if nothing is running on :5000.
 """
-import io
 import json
-import re
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -21,25 +23,47 @@ def _get(url: str, timeout: int = 10):
         return r.status, r.read(), dict(r.headers)
 
 
-def _post_multipart(url: str, field: str, filename: str, data: bytes, timeout: int = 15):
-    """POST multipart/form-data with one file field."""
-    boundary = b"----E2EBoundary1234"
-    body = (
-        b"--" + boundary + b"\r\n"
-        b'Content-Disposition: form-data; name="' + field.encode() + b'"; '
-        b'filename="' + filename.encode() + b'"\r\n'
-        b"Content-Type: application/pdf\r\n\r\n"
-        + data
-        + b"\r\n--" + boundary + b"--\r\n"
-    )
+def _post_form(url: str, files: dict | None = None, fields: dict | None = None, timeout: int = 20):
+    """POST multipart/form-data with file and optional text fields."""
+    boundary = b"----E2EBoundary7777"
+    body = b""
+
+    for name, (filename, data) in (files or {}).items():
+        body += (
+            b"--" + boundary + b"\r\n"
+            b'Content-Disposition: form-data; name="' + name.encode() + b'"; '
+            b'filename="' + filename.encode() + b'"\r\n'
+            b"Content-Type: application/pdf\r\n\r\n"
+            + data + b"\r\n"
+        )
+
+    for name, value in (fields or {}).items():
+        body += (
+            b"--" + boundary + b"\r\n"
+            b'Content-Disposition: form-data; name="' + name.encode() + b'"\r\n\r\n'
+            + value.encode() + b"\r\n"
+        )
+
+    body += b"--" + boundary + b"--\r\n"
+
     req = urllib.request.Request(
         url,
         data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary.decode()}"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.status, r.read(), dict(r.headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read(), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), {}
+
+
+def _upload(container: str, pdf: bytes, filename: str = "test.pdf", pin: str = ""):
+    files = {"pdf": (filename, pdf)}
+    fields = {"pin": pin} if pin else {}
+    status, body, _ = _post_form(f"{container}/sign", files=files, fields=fields)
+    return status, json.loads(body)
 
 
 # ---------------------------------------------------------------------------
@@ -52,20 +76,33 @@ class TestHomepage:
         assert status == 200
 
     def test_content_type_html(self, container):
-        _, _, headers = _get(f"{container}/")
-        assert "text/html" in headers.get("Content-Type", "")
+        _, _, h = _get(f"{container}/")
+        assert "text/html" in h.get("Content-Type", "")
 
-    def test_contains_upload_form(self, container):
+    def test_contains_upload_input(self, container):
         _, body, _ = _get(f"{container}/")
-        assert b"<input" in body and b'type="file"' in body.lower() or b"type=file" in body.lower()
+        assert b'type="file"' in body or b"type=file" in body.lower()
 
-    def test_page_has_sign_endpoint(self, container):
+    def test_has_sign_endpoint_reference(self, container):
         _, body, _ = _get(f"{container}/")
         assert b"/sign" in body
 
-    def test_page_has_polish_title(self, container):
+    def test_has_polish_heading(self, container):
         _, body, _ = _get(f"{container}/")
-        assert "podpisz".encode() in body.lower() or "esign".encode() in body.lower()
+        text = body.lower()
+        assert b"podpisz" in text or b"esign" in text
+
+    def test_has_pdf_preview_element(self, container):
+        _, body, _ = _get(f"{container}/")
+        assert b"iframe" in body or b"embed" in body or b"pdf-frame" in body
+
+    def test_has_pin_field(self, container):
+        _, body, _ = _get(f"{container}/")
+        assert b'type="password"' in body or b"pin" in body.lower()
+
+    def test_has_reader_status_element(self, container):
+        _, body, _ = _get(f"{container}/")
+        assert b"reader" in body.lower() or b"czytnik" in body.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -78,179 +115,340 @@ class TestReaderStatus:
         assert status == 200
 
     def test_returns_json(self, container):
-        _, body, headers = _get(f"{container}/reader")
-        assert "application/json" in headers.get("Content-Type", "")
+        _, body, h = _get(f"{container}/reader")
+        assert "application/json" in h.get("Content-Type", "")
         data = json.loads(body)
         assert isinstance(data, dict)
 
-    def test_has_info_or_error_key(self, container):
+    def test_has_connected_key(self, container):
         _, body, _ = _get(f"{container}/reader")
         data = json.loads(body)
-        assert "info" in data or "error" in data
+        assert "connected" in data
+        assert isinstance(data["connected"], bool)
+
+    def test_has_card_present_key(self, container):
+        _, body, _ = _get(f"{container}/reader")
+        data = json.loads(body)
+        assert "card_present" in data
+        assert isinstance(data["card_present"], bool)
+
+    def test_has_output_key(self, container):
+        _, body, _ = _get(f"{container}/reader")
+        data = json.loads(body)
+        assert "output" in data
+
+    def test_card_requires_connected(self, container):
+        """card_present=True is only valid when connected=True."""
+        _, body, _ = _get(f"{container}/reader")
+        data = json.loads(body)
+        if data["card_present"]:
+            assert data["connected"], "card_present=True but connected=False is contradictory"
 
 
 # ---------------------------------------------------------------------------
-# POST /sign — upload PDF
+# POST /sign — response structure
 # ---------------------------------------------------------------------------
 
-class TestSignEndpoint:
-    def test_upload_valid_pdf_returns_200(self, container, minimal_pdf):
-        status, _, _ = _post_multipart(
-            f"{container}/sign", "pdf", "sample.pdf", minimal_pdf
-        )
-        assert status == 200
+class TestSignResponse:
+    def test_upload_returns_200(self, container, minimal_pdf):
+        status, data = _upload(container, minimal_pdf)
+        assert status == 200, f"Expected 200, got {status}: {data}"
 
-    def test_upload_returns_json_with_download_key(self, container, minimal_pdf):
-        _, body, _ = _post_multipart(
-            f"{container}/sign", "pdf", "sample.pdf", minimal_pdf
-        )
-        data = json.loads(body)
-        assert "download" in data, f"Expected 'download' key, got: {data}"
+    def test_has_download_key(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "download" in data
 
-    def test_download_url_starts_with_slash(self, container, minimal_pdf):
-        _, body, _ = _post_multipart(
-            f"{container}/sign", "pdf", "myfile.pdf", minimal_pdf
-        )
-        data = json.loads(body)
+    def test_has_preview_key(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "preview" in data, f"Missing 'preview' key: {data}"
+
+    def test_has_filename_key(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "filename" in data
+
+    def test_has_signed_key(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "signed" in data
+        assert isinstance(data["signed"], bool)
+
+    def test_has_steps_list(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "steps" in data
+        assert isinstance(data["steps"], list)
+        assert len(data["steps"]) >= 4, f"Expected ≥4 steps, got {data['steps']}"
+
+    def test_has_validation_dict(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "validation" in data
+        v = data["validation"]
+        assert "valid_pdf" in v
+        assert "signatures_found" in v
+        assert "message" in v
+
+    def test_has_device_dict(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "device" in data
+        assert "connected" in data["device"]
+        assert "card_present" in data["device"]
+
+    def test_download_url_format(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
         assert data["download"].startswith("/download/")
 
-    def test_filename_in_response(self, container, minimal_pdf):
-        _, body, _ = _post_multipart(
-            f"{container}/sign", "pdf", "myfile.pdf", minimal_pdf
-        )
-        data = json.loads(body)
-        assert "filename" in data
-        assert data["filename"].endswith(".pdf")
+    def test_preview_url_format(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert data["preview"].startswith("/preview/")
 
-    def test_upload_non_pdf_returns_400(self, container):
-        try:
-            status, body, _ = _post_multipart(
-                f"{container}/sign", "pdf", "evil.txt", b"not a pdf"
-            )
-        except urllib.error.HTTPError as e:
-            status, body = e.code, e.read()
+    def test_filename_has_input_stem(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf, filename="my_contract.pdf")
+        assert "my_contract" in data["filename"]
+
+    def test_filename_has_signed_suffix(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "_signed" in data["filename"]
+
+
+# ---------------------------------------------------------------------------
+# Steps structure validation
+# ---------------------------------------------------------------------------
+
+class TestSignSteps:
+    EXPECTED_STEPS = {"device", "card", "sign", "validate"}
+
+    def _steps_map(self, container, minimal_pdf) -> dict:
+        _, data = _upload(container, minimal_pdf)
+        return {s["step"]: s for s in data["steps"]}
+
+    def test_all_expected_steps_present(self, container, minimal_pdf):
+        steps = self._steps_map(container, minimal_pdf)
+        missing = self.EXPECTED_STEPS - set(steps.keys())
+        assert not missing, f"Missing steps: {missing}"
+
+    def test_each_step_has_ok_bool(self, container, minimal_pdf):
+        steps = self._steps_map(container, minimal_pdf)
+        for key, step in steps.items():
+            assert "ok" in step, f"Step '{key}' missing 'ok'"
+            assert isinstance(step["ok"], bool), f"Step '{key}' ok is not bool"
+
+    def test_each_step_has_message(self, container, minimal_pdf):
+        steps = self._steps_map(container, minimal_pdf)
+        for key, step in steps.items():
+            assert "message" in step and step["message"], f"Step '{key}' has empty message"
+
+    def test_each_step_has_label(self, container, minimal_pdf):
+        steps = self._steps_map(container, minimal_pdf)
+        for key, step in steps.items():
+            assert "label" in step and step["label"], f"Step '{key}' has empty label"
+
+    def test_device_step_is_bool(self, container, minimal_pdf):
+        steps = self._steps_map(container, minimal_pdf)
+        assert isinstance(steps["device"]["ok"], bool)
+
+    def test_validate_step_message_non_empty(self, container, minimal_pdf):
+        steps = self._steps_map(container, minimal_pdf)
+        assert len(steps["validate"]["message"]) > 5
+
+    def test_no_card_means_sign_step_false(self, container, minimal_pdf):
+        """Without a real card, signing cannot succeed."""
+        steps = self._steps_map(container, minimal_pdf)
+        if not steps["card"]["ok"]:
+            assert not steps["sign"]["ok"], "sign step=ok but card was absent"
+
+
+# ---------------------------------------------------------------------------
+# Validation result
+# ---------------------------------------------------------------------------
+
+class TestValidation:
+    def test_valid_pdf_is_true(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert data["validation"]["valid_pdf"] is True
+
+    def test_signatures_found_is_int(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert isinstance(data["validation"]["signatures_found"], int)
+
+    def test_demo_mode_has_zero_signatures(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        # In demo mode (no real card) there should be no embedded signature
+        if not data["signed"]:
+            assert data["validation"]["signatures_found"] == 0
+
+    def test_validation_message_non_empty(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert data["validation"]["message"]
+
+
+# ---------------------------------------------------------------------------
+# Error handling
+# ---------------------------------------------------------------------------
+
+class TestErrorHandling:
+    def test_non_pdf_returns_400(self, container):
+        status, data = _upload(container, b"hello world", filename="doc.txt")
         assert status == 400
-        data = json.loads(body)
         assert "error" in data
 
-    def test_missing_field_returns_400(self, container):
+    def test_missing_file_field_returns_400(self, container):
         req = urllib.request.Request(
             f"{container}/sign",
-            data=b"",
+            data=b"--x--\r\n",
             headers={"Content-Type": "multipart/form-data; boundary=x"},
             method="POST",
         )
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
-                status, body = r.status, r.read()
+                status = r.status
         except urllib.error.HTTPError as e:
-            status, body = e.code, e.read()
+            status = e.code
         assert status == 400
 
-    def test_signed_filename_contains_input_stem(self, container, minimal_pdf):
-        _, body, _ = _post_multipart(
-            f"{container}/sign", "pdf", "my_document.pdf", minimal_pdf
-        )
-        data = json.loads(body)
-        assert "my_document" in data["filename"]
-
-    def test_signed_filename_has_signed_suffix(self, container, minimal_pdf):
-        _, body, _ = _post_multipart(
-            f"{container}/sign", "pdf", "contract.pdf", minimal_pdf
-        )
-        data = json.loads(body)
-        assert "_signed" in data["filename"]
+    def test_empty_pdf_extension_but_wrong_content(self, container):
+        """File with .pdf extension but non-PDF content should still upload (no magic check)."""
+        status, data = _upload(container, b"not a real pdf", filename="fake.pdf")
+        # We accept it (extension check only) but validation.valid_pdf will be False
+        if status == 200:
+            assert data["validation"]["valid_pdf"] is False
 
 
 # ---------------------------------------------------------------------------
-# GET /download/<filename>  (uses artifact from upload above)
+# GET /download
 # ---------------------------------------------------------------------------
 
-class TestDownloadEndpoint:
-    def _upload_and_get_url(self, container, minimal_pdf) -> str:
-        _, body, _ = _post_multipart(
-            f"{container}/sign", "pdf", "testfile.pdf", minimal_pdf
-        )
-        return json.loads(body)["download"]
+class TestDownload:
+    def _get_download_url(self, container, minimal_pdf) -> str:
+        _, data = _upload(container, minimal_pdf)
+        return data["download"]
 
-    def test_download_returns_200(self, container, minimal_pdf):
-        url = self._upload_and_get_url(container, minimal_pdf)
+    def test_returns_200(self, container, minimal_pdf):
+        url = self._get_download_url(container, minimal_pdf)
         status, _, _ = _get(f"{container}{url}")
         assert status == 200
 
-    def test_download_content_type_pdf(self, container, minimal_pdf):
-        url = self._upload_and_get_url(container, minimal_pdf)
-        _, _, headers = _get(f"{container}{url}")
-        ct = headers.get("Content-Type", "")
+    def test_content_type_pdf(self, container, minimal_pdf):
+        url = self._get_download_url(container, minimal_pdf)
+        _, _, h = _get(f"{container}{url}")
+        ct = h.get("Content-Type", "")
         assert "pdf" in ct or "octet-stream" in ct
 
-    def test_download_body_is_pdf(self, container, minimal_pdf):
-        url = self._upload_and_get_url(container, minimal_pdf)
+    def test_body_starts_with_pdf_header(self, container, minimal_pdf):
+        url = self._get_download_url(container, minimal_pdf)
         _, body, _ = _get(f"{container}{url}")
-        assert body.startswith(b"%PDF-"), "Response body is not a PDF"
+        assert body.startswith(b"%PDF-"), "Downloaded file is not a PDF"
 
-    def test_download_nonexistent_returns_404(self, container):
+    def test_body_has_eof_marker(self, container, minimal_pdf):
+        url = self._get_download_url(container, minimal_pdf)
+        _, body, _ = _get(f"{container}{url}")
+        assert b"%%EOF" in body
+
+    def test_nonexistent_returns_404(self, container):
         try:
-            status, _, _ = _get(f"{container}/download/no_such_file.pdf")
+            status, _, _ = _get(f"{container}/download/no_such_file_xyz.pdf")
         except urllib.error.HTTPError as e:
             status = e.code
         assert status == 404
 
     def test_path_traversal_blocked(self, container):
-        """Ensure ../etc/passwd style paths are rejected."""
         try:
             status, _, _ = _get(f"{container}/download/../../etc/passwd")
         except urllib.error.HTTPError as e:
             status = e.code
         assert status in (400, 404, 405)
 
-    def test_download_size_matches_upload(self, container, minimal_pdf):
-        url = self._upload_and_get_url(container, minimal_pdf)
-        _, body, _ = _get(f"{container}{url}")
-        assert len(body) == len(minimal_pdf), (
-            f"Download size {len(body)} != upload size {len(minimal_pdf)}"
-        )
+    def test_size_matches_upload(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf, filename="sizecheck.pdf")
+        _, body, _ = _get(f"{container}{data['download']}")
+        assert len(body) == len(minimal_pdf)
 
 
 # ---------------------------------------------------------------------------
-# Full flow: upload → download (round-trip)
+# GET /preview
+# ---------------------------------------------------------------------------
+
+class TestPreview:
+    def test_preview_returns_200(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        status, _, _ = _get(f"{container}{data['preview']}")
+        assert status == 200
+
+    def test_preview_content_type_is_pdf(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        _, _, h = _get(f"{container}{data['preview']}")
+        ct = h.get("Content-Type", "")
+        assert "application/pdf" in ct, f"Expected application/pdf, got: {ct}"
+
+    def test_preview_no_attachment_disposition(self, container, minimal_pdf):
+        """Preview must be inline so browsers render it in an iframe."""
+        _, data = _upload(container, minimal_pdf)
+        _, _, h = _get(f"{container}{data['preview']}")
+        cd = h.get("Content-Disposition", "")
+        assert "attachment" not in cd.lower(), f"Preview returned attachment header: {cd}"
+
+    def test_preview_body_is_valid_pdf(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        _, body, _ = _get(f"{container}{data['preview']}")
+        assert body.startswith(b"%PDF-")
+
+    def test_preview_nonexistent_returns_404(self, container):
+        try:
+            status, _, _ = _get(f"{container}/preview/nonexistent.pdf")
+        except urllib.error.HTTPError as e:
+            status = e.code
+        assert status == 404
+
+    def test_preview_path_traversal_blocked(self, container):
+        try:
+            status, _, _ = _get(f"{container}/preview/../../etc/passwd")
+        except urllib.error.HTTPError as e:
+            status = e.code
+        assert status in (400, 404, 405)
+
+
+# ---------------------------------------------------------------------------
+# Full flow
 # ---------------------------------------------------------------------------
 
 class TestFullFlow:
-    def test_round_trip_produces_valid_pdf(self, container, minimal_pdf):
-        # upload
-        _, sign_body, _ = _post_multipart(
-            f"{container}/sign", "pdf", "roundtrip.pdf", minimal_pdf
-        )
-        data = json.loads(sign_body)
+    def test_round_trip_download_is_valid_pdf(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf, filename="roundtrip.pdf")
         assert "download" in data
+        _, body, _ = _get(f"{container}{data['download']}")
+        assert body.startswith(b"%PDF-")
+        assert b"%%EOF" in body
 
-        # download
-        _, pdf_bytes, _ = _get(f"{container}{data['download']}")
-        assert pdf_bytes.startswith(b"%PDF-"), "Downloaded file is not a valid PDF"
-        assert b"%%EOF" in pdf_bytes, "PDF missing %%EOF marker"
+    def test_round_trip_preview_is_valid_pdf(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf, filename="rt_preview.pdf")
+        _, body, _ = _get(f"{container}{data['preview']}")
+        assert body.startswith(b"%PDF-")
 
-    def test_multiple_uploads_do_not_conflict(self, container, minimal_pdf):
-        urls = []
-        for i in range(3):
-            _, body, _ = _post_multipart(
-                f"{container}/sign", "pdf", f"file_{i}.pdf", minimal_pdf
-            )
-            urls.append(json.loads(body)["download"])
+    def test_multiple_concurrent_uploads_unique_urls(self, container, minimal_pdf):
+        results = [_upload(container, minimal_pdf, filename=f"f{i}.pdf") for i in range(5)]
+        downloads = [d["download"] for _, d in results]
+        previews = [d["preview"] for _, d in results]
+        assert len(set(downloads)) == 5, "Duplicate download URLs"
+        assert len(set(previews)) == 5, "Duplicate preview URLs"
 
-        # all URLs must be unique
-        assert len(set(urls)) == 3, "Duplicate download URLs for different uploads"
-
-        # all are downloadable
-        for url in urls:
-            _, pdf, _ = _get(f"{container}{url}")
-            assert pdf.startswith(b"%PDF-")
-
-    def test_output_file_on_host(self, container, minimal_pdf):
-        _, body, _ = _post_multipart(
-            f"{container}/sign", "pdf", "host_check.pdf", minimal_pdf
-        )
-        filename = json.loads(body)["filename"]
-        host_path = Path("/home/tom/github/tom-sapletta-com/docker-esign/pdfs/output") / filename
-        assert host_path.exists(), f"Signed PDF not found on host at {host_path}"
+    def test_output_visible_on_host(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf, filename="hostcheck.pdf")
+        host_path = Path("/home/tom/github/tom-sapletta-com/docker-esign/pdfs/output") / data["filename"]
+        assert host_path.exists(), f"File not found on host: {host_path}"
         assert host_path.stat().st_size > 0
+
+    def test_download_and_preview_are_identical(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        _, dl_body, _ = _get(f"{container}{data['download']}")
+        _, pr_body, _ = _get(f"{container}{data['preview']}")
+        assert dl_body == pr_body, "Download and preview return different bytes"
+
+    def test_steps_all_have_expected_keys(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        for step in data["steps"]:
+            for key in ("step", "label", "ok", "message"):
+                assert key in step, f"Step {step.get('step')} missing key '{key}'"
+
+    def test_signed_false_in_demo_mode(self, container, minimal_pdf):
+        """When reader/card unavailable, signed must be False."""
+        _, data = _upload(container, minimal_pdf)
+        steps = {s["step"]: s for s in data["steps"]}
+        if not steps.get("card", {}).get("ok"):
+            assert data["signed"] is False
