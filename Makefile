@@ -30,7 +30,7 @@ check-cert:  ## Headless: sprawdź certyfikaty na karcie (make check-cert CAN=12
 	@test -n "$(CAN)" || { echo "Uzycie: make check-cert CAN=123456"; exit 1; }
 	docker run --rm --privileged $(shell [ -d /run/udev ] && echo "-v /run/udev:/run/udev:ro") --entrypoint="" \
 	  -v "$(PWD)/scripts:/scripts:ro" docker-esign-ubuntu bash -c \
-	  "rm -f /run/pcscd/pcscd.comm; pcscd 2>/dev/null; sleep 3; LD_LIBRARY_PATH=/opt/edo-module python3 /scripts/check_cert.py $(CAN)"
+	  "rm -f /run/pcscd/pcscd.comm; pcscd 2>/dev/null; sleep 3; python3 -u /scripts/check_cert.py $(CAN)"
 
 doctor:  ## Diagnoza łańcucha e-Dowód (USB→pcscd→czytnik→karta→PKCS#11→eDOSign)
 	bash scripts/doctor.sh
