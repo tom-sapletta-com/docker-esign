@@ -103,29 +103,16 @@ def check_reader() -> dict:
 # Signing — PKCS#11 (real smartcard)
 # ---------------------------------------------------------------------------
 
-# C_SetCAN / PACE return codes (reverse-engineered: CKR_PACE_* string table is
-# indexed from base 0x52; 0x54 = CARD_NOT_PRESENT confirmed empirically).
-EDO_PACE_CODES = {
-    0x00: "OK",
-    0x53: "BŁĘDNY CAN — wpisz 6 cyfr z awersu karty",
-    0x54: "BRAK KARTY w czytniku (albo czytnik zacięty — przełącz USB)",
-    0x55: "kartę wyjęto w trakcie",
-    0x56: "brak czytnika",
-    0x57: "timeout czytnika",
-    0x58: "czytnik odłączony",
-    0x59: "operacja anulowana",
-    0x5A: "inny błąd PACE",
-}
-
-
 def _edo_set_can(module: str, can: str) -> tuple[bool, str]:
-    """Establish PACEv2 on the official e-Dowód module via its vendor C_SetCAN.
+    """Attempt PACEv2 on the e-Dowód module via the exported C_SetCAN.
 
-    The module exposes no slots until the CAN is set. We load it via ctypes,
-    initialise, enumerate readers (required — calling C_SetCAN first segfaults),
-    then call C_SetCAN. Because pyhanko loads the SAME .so in this process, the
-    PACE state persists and its slots then become visible. Returns (ok, msg)
-    with a SPECIFIC reason on failure.
+    NOTE: the official module does NOT support driving PACE through the exported
+    C_SetCAN / C_EstablishSecureConnection — both return CKR_FUNCTION_NOT_SUPPORTED
+    (0x54), even after C_OpenSession. The CAN is injected by the official
+    e-dowod_can helper via a QSharedMemory channel, so headless qualified signing
+    through pyhanko is NOT possible; use eDOSign (make run-novnc). This function
+    therefore reports the reader/card state (which IS reliable) and returns a
+    clear reason. Returns (ok, msg).
     """
     import ctypes
     CK_RV = ctypes.c_ulong
@@ -143,13 +130,15 @@ def _edo_set_can(module: str, can: str) -> tuple[bool, str]:
     if rv not in (0, 0x191):  # 0x191 = ALREADY_INITIALIZED
         return False, f"C_Initialize rv=0x{rv:08X}"
     n = ctypes.c_ulong(0)
-    lib.C_GetSlotList(0, None, ctypes.byref(n))  # enumerate readers first
+    lib.C_GetSlotList(0, None, ctypes.byref(n))  # enumerate readers
     if n.value == 0:
         return False, "moduł nie widzi czytnika (pcscd/cyberjack)"
     rv = lib.C_SetCAN(can.encode())
+    if rv == 0x54:  # CKR_FUNCTION_NOT_SUPPORTED
+        return False, ("moduł nie pozwala ustawić CAN przez API "
+                       "(CKR_FUNCTION_NOT_SUPPORTED) — użyj eDOSign: make run-novnc")
     if rv != 0:
-        reason = EDO_PACE_CODES.get(rv, f"kod 0x{rv:08X}")
-        return False, reason
+        return False, f"PACE rv=0x{rv:08X}"
     return True, "PACE OK"
 
 

@@ -23,31 +23,30 @@ make build               # obraz wbuduje moduł do /opt/edo-module/
 
 Obraz auto-wykrywa moduł (`PKCS11_MODULE=/opt/edo-module/e-dowod-pkcs11-64.so`).
 
-**Headless (bez VNC) — DZIAŁA:** moduł wymaga ustawienia CAN przez własną
-funkcję `C_SetCAN` (PACEv2). Okazało się, że jest ona **wywoływalna przez
-`dlsym`**, więc `signing.py` woła ją przez ctypes (kolejność: `C_Initialize` →
-`C_GetSlotList` → `C_SetCAN`) zanim pyhanko otworzy sesję — moduł wystawia wtedy
-token podpisu, a pyhanko podpisuje. PIN wpisujesz na **PIN-padzie czytnika**.
+**Headless PACE przez API — NIE DZIAŁA (zweryfikowane).** Moduł eksportuje
+`C_SetCAN` i `C_EstablishSecureConnection`, ale **oba zwracają
+`CKR_FUNCTION_NOT_SUPPORTED` (0x54)** — także po `C_OpenSession`. CAN jest
+wstrzykiwany przez oficjalny helper `e-dowod_can` kanałem **QSharedMemory**,
+więc nie da się ustawić CAN bezpośrednim wywołaniem PKCS#11. **Podpis
+kwalifikowany robisz przez eDOSign (`make run-novnc`)** — tam wpisujesz CAN,
+a PIN na PIN-padzie czytnika.
 
 ```bash
-make check-cert CAN=123456    # headless: czy certyfikat podpisu jest widoczny?
+make check-cert CAN=123456    # headless: co DA się sprawdzić bez GUI
 ```
 
-Narzędzie rozróżnia każdy błąd (kody `C_SetCAN`, baza 0x52, + cross-check PC/SC):
+Narzędzie rzetelnie (przez **PC/SC**, ATR) rozróżnia warstwy:
 
-| Kod | Znaczenie |
+| Sygnał | Znaczenie |
 |:--|:--|
-| `0x00` | OK — PACE nawiązane |
-| `0x53` | **BŁĘDNY CAN** (karta jest, CAN niepoprawny) |
-| `0x54` | **BRAK KARTY** — a jeśli PC/SC widzi kartę: **CZYTNIK ZACIĘTY** (przełącz USB) |
-| `0x56` | brak czytnika |
-| `0x57` | timeout | `0x58` czytnik odłączony | `0x59` anulowano |
+| PC/SC: brak czytnika | **BRAK CZYTNIKA** (USB/sterownik) |
+| PC/SC: czytnik bez karty | **BRAK KARTY** — włóż e-Dowód |
+| PC/SC: czytnik + karta (ATR) | sprzęt OK; moduł PWPW ładuje się |
+| `C_SetCAN` → `0x54` | API nie steruje PACE → użyj eDOSign noVNC |
 
-W fazie podpisu rozróżniane są też: błędny PIN2, PIN zablokowany, PIN wygasł,
-brak aktywnego certyfikatu podpisu.
-
-Alternatywnie **eDOSign przez noVNC** (`make run-novnc`) — oficjalne GUI, też
-robi C_SetCAN. Pliki `gov/edo-module/*` są w `.gitignore` (binaria własnościowe).
+Czyli headlessowo potwierdzasz, że **czytnik/karta/moduł działają** (więc brak
+okna PIN2 to nie wina sprzętu) — sam CAN/PIN i wykrycie certyfikatu podpisu
+realizuje eDOSign. Pliki `gov/edo-module/*` są w `.gitignore`.
 
 ## Bez tych plików
 
