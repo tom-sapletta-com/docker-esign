@@ -23,3 +23,5 @@ pdfs/input/
 
 # Docker
 *.log
+dokument.pdf
+*.pdf
