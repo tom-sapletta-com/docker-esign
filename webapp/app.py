@@ -59,20 +59,16 @@ def _check_reader() -> dict:
 def _sign_pkcs11(in_path: Path, out_path: Path, pin: str) -> tuple[bool, str]:
     """Attempt real signing via PKCS#11 (opensc) + pyhanko."""
     try:
+        from pyhanko.config.pkcs11 import PKCS11SignatureConfig
         from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
         from pyhanko.sign import signers
-        from pyhanko.sign.fields import SigFieldSpec
         from pyhanko.sign.pkcs11 import PKCS11SigningContext
 
         if not Path(OPENSC_PKCS11).exists():
             return False, f"Brak biblioteki PKCS#11: {OPENSC_PKCS11}"
 
-        ctx_kwargs = dict(lib_location=OPENSC_PKCS11, slot_no=0)
-        if pin:
-            ctx_kwargs["user_pin"] = pin
-
-        with PKCS11SigningContext(**ctx_kwargs) as ctx:
-            signer = ctx.get_signer()
+        cfg = PKCS11SignatureConfig(module_path=OPENSC_PKCS11, slot_no=0)
+        with PKCS11SigningContext(config=cfg, user_pin=pin or None) as signer:
             with open(in_path, "rb") as inf, open(out_path, "wb") as outf:
                 w = IncrementalPdfFileWriter(inf)
                 meta = signers.PdfSignatureMetadata(field_name="Sig1")
@@ -82,7 +78,14 @@ def _sign_pkcs11(in_path: Path, out_path: Path, pin: str) -> tuple[bool, str]:
     except ImportError:
         return False, "pyhanko niedostępne w tym środowisku"
     except Exception as e:
-        return False, f"Błąd PKCS#11: {e}"
+        msg = str(e)
+        if "TokenNotRecognised" in msg or "No token" in msg:
+            return False, (
+                "Karta nie rozpoznana przez opensc-pkcs11. "
+                "E-Dowód wymaga biblioteki cryptoeID (libcryptoeID.so) "
+                "lub pełnej konfiguracji opensc dla kart polskich."
+            )
+        return False, f"Błąd PKCS#11: {msg}"
 
 
 def _sign_demo(in_path: Path, out_path: Path) -> str:

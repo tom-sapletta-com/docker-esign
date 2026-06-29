@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pcscd pcsc-tools libpcsclite1 libccid opensc \
     libusb-1.0-0 usbutils \
     python3 python3-flask python3-pip python3-cryptography \
-    && pip3 install --no-cache-dir 'pyhanko[opentype]' \
+    && pip3 install --no-cache-dir 'pyhanko[opentype]' python-pkcs11 \
     && rm -rf /root/.cache/pip /var/lib/apt/lists/*
 
 # Copy compiled pcsc-cyberjack IFD handler from builder
