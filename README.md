@@ -46,6 +46,30 @@ Potem wybierz tryb:
 
 `make help` pokazuje wszystkie polecenia.
 
+## Adresy i dostęp (ważne — http vs https!)
+
+Każdy tryb publikuje **inne porty**. Otwórz dokładnie ten URL — inaczej dostaniesz
+`ERR_CONNECTION_REFUSED`.
+
+| Tryb (`make …`) | Otwórz w przeglądarce | Protokół | Porty |
+|:--|:--|:--|:--|
+| `web` | `http://localhost:5000` | **http** | 5000 |
+| `run-novnc` (eDOSign) | `http://localhost:6080/vnc.html` | **http** | 6080, 5900, 5000 |
+| `podpisgov` | `https://localhost:8640` oraz `http://localhost:6080/vnc.html` | 8640 = **https**, 6080 = **http** | 8640, 6080, 5900 |
+
+Najczęstsze pomyłki dające „refused":
+- **`https://localhost:6080`** — noVNC to **http**, nie https.
+- **`localhost:8640` przy `run-novnc`** — port 8640 ma **tylko** `make podpisgov`; eDOSign jest pod **6080**.
+- **za wcześnie** — usługi wstają ~5–15 s po `make …`; odczekaj i odśwież.
+
+Sprawdź czy działa, zanim otworzysz:
+```bash
+docker ps                                   # kontener esign-* powinien być „Up"
+curl -sf http://localhost:6080/vnc.html      # noVNC (eDOSign / podpisgov)
+curl -sk https://localhost:8640/rest/version # PodpisGOV → {"version":"1.5.5.4"...}
+make logs                                    # logi entrypoint (który tryb, adresy)
+```
+
 ## Czy wszystko działa? (stan, uczciwie)
 
 | Funkcja | Status | Uwagi |
