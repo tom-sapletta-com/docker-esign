@@ -8,7 +8,7 @@ FILE        ?=
 DEFAULT_PDF ?= dokument.pdf
 
 .DEFAULT_GOAL := help
-.PHONY: help doctor install extract-module build run run-novnc web sign default test test-e2e stop restart restart-novnc logs status clean
+.PHONY: help check-cert doctor install extract-module build run run-novnc web sign default test test-e2e stop restart restart-novnc logs status clean
 
 help:  ## Show this help
 	@echo "docker-esign — dostępne polecenia:"
@@ -25,6 +25,12 @@ help:  ## Show this help
 
 install:  ## Install the Python package into .venv (editable)
 	$(PYTHON) -m pip install -e .
+
+check-cert:  ## Headless: sprawdź certyfikaty na karcie (make check-cert CAN=123456)
+	@test -n "$(CAN)" || { echo "Uzycie: make check-cert CAN=123456"; exit 1; }
+	docker run --rm --privileged $(shell [ -d /run/udev ] && echo "-v /run/udev:/run/udev:ro") --entrypoint="" \
+	  -v "$(PWD)/scripts:/scripts:ro" docker-esign-ubuntu bash -c \
+	  "rm -f /run/pcscd/pcscd.comm; pcscd 2>/dev/null; sleep 3; LD_LIBRARY_PATH=/opt/edo-module python3 /scripts/check_cert.py $(CAN)"
 
 doctor:  ## Diagnoza łańcucha e-Dowód (USB→pcscd→czytnik→karta→PKCS#11→eDOSign)
 	bash scripts/doctor.sh

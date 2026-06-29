@@ -104,7 +104,13 @@ COPY gov/edo-module/ /opt/edo-module/
 # finds it via its own directory. Just make the CAN helper executable.
 RUN if [ -f /opt/edo-module/e-dowod-pkcs11-64.so ]; then \
         chmod +x /opt/edo-module/e-dowod_can 2>/dev/null || true; \
-        echo "e-Dowód PKCS#11 module bundled."; \
+        # RPATH=$ORIGIN: the module finds its bundled libcrypto/libssl in its own \
+        # dir at runtime, without polluting the global ld path (scoped, safe). \
+        apt-get update && apt-get install -y --no-install-recommends patchelf \
+          && patchelf --set-rpath '$ORIGIN' /opt/edo-module/e-dowod-pkcs11-64.so \
+          && apt-get purge -y patchelf && apt-get autoremove -y \
+          && rm -rf /var/lib/apt/lists/*; \
+        echo "e-Dowód PKCS#11 module bundled (RPATH=\$ORIGIN)."; \
     else \
         echo "No e-Dowód PKCS#11 module (run 'make extract-module' to add it)."; \
     fi

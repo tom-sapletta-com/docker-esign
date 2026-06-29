@@ -103,13 +103,47 @@ def check_reader() -> dict:
 # Signing — PKCS#11 (real smartcard)
 # ---------------------------------------------------------------------------
 
+def _edo_set_can(module: str, can: str) -> tuple[bool, str]:
+    """Establish PACEv2 on the official e-Dowód module via its vendor C_SetCAN.
+
+    The module exposes no slots until the CAN is set. We load it via ctypes,
+    initialise, enumerate readers (required — calling C_SetCAN first segfaults),
+    then call C_SetCAN. Because pyhanko loads the SAME .so in this process, the
+    PACE state persists and its slots then become visible. Returns (ok, msg).
+    """
+    import ctypes
+    CK_RV = ctypes.c_ulong
+    try:
+        lib = ctypes.CDLL(module)
+    except OSError as e:
+        return False, f"ctypes load: {e}"
+    for fn, argt in (("C_Initialize", [ctypes.c_void_p]),
+                     ("C_GetSlotList", [ctypes.c_ubyte, ctypes.c_void_p,
+                                        ctypes.POINTER(ctypes.c_ulong)]),
+                     ("C_SetCAN", [ctypes.c_char_p])):
+        getattr(lib, fn).restype = CK_RV
+        getattr(lib, fn).argtypes = argt
+    rv = lib.C_Initialize(None)
+    if rv not in (0, 0x191):  # 0x191 = ALREADY_INITIALIZED
+        return False, f"C_Initialize rv=0x{rv:08X}"
+    n = ctypes.c_ulong(0)
+    lib.C_GetSlotList(0, None, ctypes.byref(n))  # enumerate readers first
+    if n.value == 0:
+        return False, "moduł nie widzi czytnika (pcscd/cyberjack)"
+    rv = lib.C_SetCAN(can.encode())
+    if rv != 0:
+        return False, f"PACE/CAN nieudane (rv=0x{rv:08X}) — sprawdź CAN"
+    return True, "PACE OK"
+
+
 def sign_pkcs11(in_path: Path, out_path: Path, pin: str = "",
                 module: str = None, can: str = None) -> tuple[bool, str]:
     """Sign via a PKCS#11 module (real card).
 
-    For e-Dowód, set module to the official e-dowod-pkcs11-64.so and pass the
-    card's CAN — it is exported as EDO_CAN so OpenSC's `edo` driver (if built
-    in) can perform PACE. Returns (ok, message).
+    For the official e-Dowód module, the CAN is injected via the vendor
+    C_SetCAN function (PACEv2) before pyhanko opens its session — the module
+    then exposes the signature token. The PIN is entered on the reader's secure
+    PIN pad (cyberJack komfort) or passed as user_pin. Returns (ok, message).
     """
     module = module or DEFAULT_PKCS11
     can = can or os.environ.get("EDO_CAN", "")
@@ -117,9 +151,14 @@ def sign_pkcs11(in_path: Path, out_path: Path, pin: str = "",
     if not Path(module).exists():
         return False, f"Brak biblioteki PKCS#11: {module}"
 
-    # EDO_CAN enables PACE for the OpenSC edo driver (if present in this build).
-    if can:
-        os.environ["EDO_CAN"] = can
+    # For the official e-Dowód module, set the CAN (PACE) first so slots appear.
+    if "e-dowod-pkcs11" in module:
+        if not can:
+            return False, ("Moduł e-Dowód wymaga CAN (6 cyfr z awersu karty). "
+                           "Podaj CAN w formularzu / EDO_CAN=...")
+        ok, msg = _edo_set_can(module, can)
+        if not ok:
+            return False, f"e-Dowód PACE: {msg}"
 
     try:
         from pyhanko.config.pkcs11 import PKCS11SignatureConfig

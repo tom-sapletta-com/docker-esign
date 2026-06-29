@@ -22,11 +22,19 @@ make build               # obraz wbuduje moduł do /opt/edo-module/
 ```
 
 Obraz auto-wykrywa moduł (`PKCS11_MODULE=/opt/edo-module/e-dowod-pkcs11-64.so`).
-**Uwaga:** moduł wymaga ustawienia CAN przez własną funkcję `C_SetCAN` (PACE),
-której standardowe pyhanko nie woła — sloty są puste do czasu jej wywołania.
-Dlatego do podpisu kwalifikowanego headless używaj **eDOSign przez noVNC**
-(`make run-novnc`), które wykonuje C_SetCAN wewnętrznie. Pliki `gov/edo-module/*`
-są w `.gitignore` (binaria własnościowe).
+
+**Headless (bez VNC) — DZIAŁA:** moduł wymaga ustawienia CAN przez własną
+funkcję `C_SetCAN` (PACEv2). Okazało się, że jest ona **wywoływalna przez
+`dlsym`**, więc `signing.py` woła ją przez ctypes (kolejność: `C_Initialize` →
+`C_GetSlotList` → `C_SetCAN`) zanim pyhanko otworzy sesję — moduł wystawia wtedy
+token podpisu, a pyhanko podpisuje. PIN wpisujesz na **PIN-padzie czytnika**.
+
+```bash
+make check-cert CAN=123456    # headless: czy certyfikat podpisu jest widoczny?
+```
+
+Alternatywnie **eDOSign przez noVNC** (`make run-novnc`) — oficjalne GUI, też
+robi C_SetCAN. Pliki `gov/edo-module/*` są w `.gitignore` (binaria własnościowe).
 
 ## Bez tych plików
 
