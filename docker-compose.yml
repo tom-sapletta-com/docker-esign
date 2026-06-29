@@ -1,0 +1,30 @@
+version: "3.9"
+
+services:
+  esign:
+    build: .
+    image: docker-esign-ubuntu
+    container_name: esign-runner
+    # USB passthrough — update bus/device after: lsusb | grep 0c4b:0501
+    # devices:
+    #   - /dev/bus/usb/003/012:/dev/bus/usb/003/012
+    privileged: true   # for testing; replace with --device in production
+    environment:
+      - ENABLE_WEB=1   # set to 0 to disable web UI and just run pcscd
+    volumes:
+      - ./pdfs/output:/pdfs/output
+    ports:
+      - "5000:5000"    # web UI: http://localhost:5000
+    restart: "no"
+
+  # Optional: noVNC for remote GUI access
+  # esign-gui:
+  #   build: .
+  #   image: docker-esign-ubuntu
+  #   privileged: true
+  #   environment:
+  #     - ENABLE_WEB=0
+  #   ports:
+  #     - "6080:6080"
+  #     - "5900:5900"
+  #   restart: "no"

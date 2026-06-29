@@ -1,0 +1,9 @@
+.env.example
+.idea/docker-esign.iml
+.idea/inspectionProfiles/Project_Default.xml
+.idea/inspectionProfiles/profiles_settings.xml
+.idea/modules.xml
+.idea/pyProjectModel.xml
+.idea/vcs.xml
+.env
+.env.local
