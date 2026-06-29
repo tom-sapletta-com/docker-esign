@@ -35,11 +35,17 @@ class DockerEsignRunner:
 
     def _build_run_command(self, device_path: Optional[str]) -> List[str]:
         c = self.config
+        # eDOSign (noVNC mode) acquires a lock file next to the input PDF and
+        # writes the signed output there, so /pdfs/input must be writable then.
+        # In CLI/web signing mode keep it read-only (we never mutate the input).
+        input_mount = f"{os.path.abspath(c.pdf_input_dir)}:/pdfs/input"
+        if not c.enable_novnc:
+            input_mount += ":ro"
         cmd = [
             "docker", "run",
             "--name", c.container_name,
             "--rm",
-            "-v", f"{os.path.abspath(c.pdf_input_dir)}:/pdfs/input:ro",
+            "-v", input_mount,
             "-v", f"{os.path.abspath(c.pdf_output_dir)}:/pdfs/output",
         ]
 
