@@ -31,6 +31,39 @@ else
     fail "pcscd nie uruchomił się"; grep -i "error\|fail" /tmp/pcscd.log | tail -5; exit 1
 fi
 
+# ── noVNC + eDOSign GUI mode ─────────────────────────────────────────────────
+# Runs the official PWPW eDOSign app on a virtual display, streamed to the
+# browser via noVNC. The smartcard is reachable through the pcscd started above,
+# so the user signs with a qualified e-Dowód certificate (CAN + PIN) in the UI.
+if [ "${ENABLE_NOVNC:-0}" = "1" ]; then
+    export DISPLAY=:0
+    SCREEN="${NOVNC_GEOMETRY:-1280x800x24}"
+    step "Tryb noVNC + eDOSign"
+    Xvfb :0 -screen 0 "$SCREEN" -ac +extension RANDR >/tmp/xvfb.log 2>&1 &
+    sleep 2
+    fluxbox >/tmp/fluxbox.log 2>&1 &
+    sleep 1
+    x11vnc -display :0 -nopw -forever -shared -quiet -rfbport 5900 >/tmp/x11vnc.log 2>&1 &
+    sleep 1
+    # noVNC web bridge → http://localhost:6080/vnc.html
+    websockify --web=/usr/share/novnc 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
+    ok "noVNC: http://localhost:6080/vnc.html  (eDOSign uruchamia się na pulpicie)"
+
+    if [ -x /opt/edo-sign/bin/eDOSign ]; then
+        ok "Uruchamiam eDOSign…"
+        # eDOSign downloads TSL/CA lists on first run — needs network.
+        cd /opt/edo-sign
+        while true; do
+            ./bin/eDOSign >/tmp/edosign.log 2>&1 || warn "eDOSign zakończył się — restart za 3s"
+            sleep 3
+        done
+    else
+        fail "Brak /opt/edo-sign — zbuduj obraz z plikami gov/ (eDOSign-*.run)"
+        wait "$PCSCD_PID"
+    fi
+    exit 0
+fi
+
 # ── web mode ─────────────────────────────────────────────────────────────────
 if [ "${ENABLE_WEB:-0}" = "1" ]; then
     ok "Tryb web — Flask na :5000"

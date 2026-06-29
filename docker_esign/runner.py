@@ -53,6 +53,9 @@ class DockerEsignRunner:
 
         if c.enable_novnc:
             cmd += ["-p", f"{c.novnc_port}:6080", "-p", f"{c.vnc_port}:5900"]
+            # Run detached so the noVNC desktop keeps serving in the background.
+            cmd.insert(2, "-d")
+            cmd += ["-e", "ENABLE_NOVNC=1"]
 
         cmd += c.extra_docker_args
         cmd.append(c.image_name)
@@ -89,6 +92,16 @@ class DockerEsignRunner:
         print(f"[esign] Starting container: {' '.join(cmd)}", flush=True)
         sys.stdout.flush()
         result = subprocess.run(cmd)
+
+        if self.config.enable_novnc and result.returncode == 0:
+            print(
+                f"\n[esign] eDOSign uruchamia się w tle.\n"
+                f"[esign] Otwórz w przeglądarce: "
+                f"http://localhost:{self.config.novnc_port}/vnc.html\n"
+                f"[esign] Logi:   docker logs -f {self.config.container_name}\n"
+                f"[esign] Stop:   docker rm -f {self.config.container_name}",
+                flush=True,
+            )
         return result.returncode
 
     def _stop_existing(self) -> None:

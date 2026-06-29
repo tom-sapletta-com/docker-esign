@@ -1,0 +1,14 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+*.egg-info
+dist
+build
+pdfs/input
+pdfs/output
+.idea
+.pytest_cache
+# NOTE: gov/ is intentionally NOT ignored — the eDOSign installer is needed
+# by the Dockerfile build stage that bundles the official signing app.

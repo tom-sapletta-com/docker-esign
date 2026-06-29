@@ -17,14 +17,20 @@ services:
       - "5000:5000"    # web UI: http://localhost:5000
     restart: "no"
 
-  # Optional: noVNC for remote GUI access
-  # esign-gui:
-  #   build: .
-  #   image: docker-esign-ubuntu
-  #   privileged: true
-  #   environment:
-  #     - ENABLE_WEB=0
-  #   ports:
-  #     - "6080:6080"
-  #     - "5900:5900"
-  #   restart: "no"
+  # Official eDOSign GUI via noVNC — qualified e-Dowód signatures in the browser.
+  # Start with:  docker compose up edosign   →   http://localhost:6080/vnc.html
+  # (requires the image to be built with gov/eDOSign-*.run present)
+  edosign:
+    build: .
+    image: docker-esign-ubuntu
+    container_name: esign-edosign
+    privileged: true              # cyberjack needs full USB access for card detection
+    environment:
+      - ENABLE_NOVNC=1
+      - NOVNC_GEOMETRY=1280x800x24
+    volumes:
+      - ./pdfs:/pdfs              # share input + output with the host
+    ports:
+      - "6080:6080"               # noVNC web client
+      - "5900:5900"               # raw VNC (optional)
+    restart: "no"

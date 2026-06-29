@@ -1,3 +1,6 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Stage 1 — build the pcsc-cyberjack IFD handler from source
+# ─────────────────────────────────────────────────────────────────────────────
 FROM ubuntu:22.04 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -18,6 +21,34 @@ RUN autoreconf -i && \
     make install DESTDIR=/install
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Stage 2 — install the official eDOSign app headlessly to /opt/edo-sign
+# The Qt Installer Framework binary needs an X-less Qt platform plugin and the
+# xcb runtime libs just to RUN; it then extracts the app to the default root.
+# The post-install desktop-file copy succeeds because we install to /opt as root.
+# ─────────────────────────────────────────────────────────────────────────────
+FROM ubuntu:22.04 AS edosign
+
+ENV DEBIAN_FRONTEND=noninteractive QT_QPA_PLATFORM=minimal
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libfontconfig1 libfreetype6 libgl1 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 \
+    libx11-6 libxrender1 libxext6 libxcb1 libxcb-render0 libxcb-shm0 \
+    libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+    libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libxcb-util1 \
+    libxi6 libsm6 libice6 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY gov/eDOSign-1.13.13.run /tmp/eDOSign.run
+RUN mkdir -p /usr/share/applications && chmod +x /tmp/eDOSign.run && \
+    /tmp/eDOSign.run in --accept-licenses --default-answer --confirm-command \
+      || true   # installer exits non-zero on desktop-integration steps; app is installed
+RUN test -x /opt/edo-sign/bin/eDOSign  # fail the build if extraction didn't produce the app
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Stage 3 — runtime
+# ─────────────────────────────────────────────────────────────────────────────
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -26,12 +57,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pcscd pcsc-tools libpcsclite1 libccid opensc \
     libusb-1.0-0 usbutils \
     python3 python3-flask python3-pip python3-cryptography \
+    # noVNC stack: virtual display + VNC + browser bridge + minimal WM
+    xvfb x11vnc novnc websockify fluxbox net-tools \
+    # eDOSign (Java/JavaFX GTK) GUI runtime libraries
+    libgtk-3-0 libxtst6 libxss1 libnss3 libxrender1 libxext6 libx11-6 \
+    libgl1 libfontconfig1 libfreetype6 libxi6 libxrandr2 libxcursor1 \
+    libxdamage1 libxcomposite1 libasound2 libcups2 libpango-1.0-0 \
+    libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 libatk1.0-0 libatk-bridge2.0-0 \
+    libxkbcommon0 libdbus-1-3 ca-certificates \
     && pip3 install --no-cache-dir 'pyhanko[opentype]' python-pkcs11 \
     && rm -rf /root/.cache/pip /var/lib/apt/lists/*
 
-# Copy compiled pcsc-cyberjack IFD handler from builder
+# Compiled pcsc-cyberjack IFD handler
 COPY --from=builder /install/usr/lib/pcsc /usr/lib/pcsc
 COPY --from=builder /install/usr/etc/cyberjack.conf.default /usr/etc/cyberjack.conf.default
+
+# Official eDOSign qualified-signing app
+COPY --from=edosign /opt/edo-sign /opt/edo-sign
 
 # udev rules for REINER SCT cyberJack RFID comfort (0c4b:0501)
 RUN mkdir -p /etc/udev/rules.d && \
@@ -47,6 +89,7 @@ COPY webapp/ /webapp/
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-EXPOSE 5000
+# 5000 = web upload UI, 6080 = noVNC (eDOSign GUI)
+EXPOSE 5000 6080
 
 ENTRYPOINT ["/entrypoint.sh"]
