@@ -1,2 +1,0 @@
-[console_scripts]
-docker-esign = docker_esign.cli:main
