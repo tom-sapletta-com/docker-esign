@@ -103,20 +103,36 @@ def check_reader() -> dict:
 # Signing — PKCS#11 (real smartcard)
 # ---------------------------------------------------------------------------
 
+# C_SetCAN / PACE return codes (reverse-engineered: CKR_PACE_* string table is
+# indexed from base 0x52; 0x54 = CARD_NOT_PRESENT confirmed empirically).
+EDO_PACE_CODES = {
+    0x00: "OK",
+    0x53: "BŁĘDNY CAN — wpisz 6 cyfr z awersu karty",
+    0x54: "BRAK KARTY w czytniku (albo czytnik zacięty — przełącz USB)",
+    0x55: "kartę wyjęto w trakcie",
+    0x56: "brak czytnika",
+    0x57: "timeout czytnika",
+    0x58: "czytnik odłączony",
+    0x59: "operacja anulowana",
+    0x5A: "inny błąd PACE",
+}
+
+
 def _edo_set_can(module: str, can: str) -> tuple[bool, str]:
     """Establish PACEv2 on the official e-Dowód module via its vendor C_SetCAN.
 
     The module exposes no slots until the CAN is set. We load it via ctypes,
     initialise, enumerate readers (required — calling C_SetCAN first segfaults),
     then call C_SetCAN. Because pyhanko loads the SAME .so in this process, the
-    PACE state persists and its slots then become visible. Returns (ok, msg).
+    PACE state persists and its slots then become visible. Returns (ok, msg)
+    with a SPECIFIC reason on failure.
     """
     import ctypes
     CK_RV = ctypes.c_ulong
     try:
         lib = ctypes.CDLL(module)
     except OSError as e:
-        return False, f"ctypes load: {e}"
+        return False, f"nie można załadować modułu: {e}"
     for fn, argt in (("C_Initialize", [ctypes.c_void_p]),
                      ("C_GetSlotList", [ctypes.c_ubyte, ctypes.c_void_p,
                                         ctypes.POINTER(ctypes.c_ulong)]),
@@ -132,7 +148,8 @@ def _edo_set_can(module: str, can: str) -> tuple[bool, str]:
         return False, "moduł nie widzi czytnika (pcscd/cyberjack)"
     rv = lib.C_SetCAN(can.encode())
     if rv != 0:
-        return False, f"PACE/CAN nieudane (rv=0x{rv:08X}) — sprawdź CAN"
+        reason = EDO_PACE_CODES.get(rv, f"kod 0x{rv:08X}")
+        return False, reason
     return True, "PACE OK"
 
 
@@ -194,6 +211,17 @@ def sign_pkcs11(in_path: Path, out_path: Path, pin: str = "",
                 "Karta nie rozpoznana przez ten moduł PKCS#11 (opensc nie zna e-Dowodu). "
                 "Zbuduj obraz z gov/e-dowod-*.run, aby dołączyć oficjalny moduł."
             )
+        # Distinguish PIN-phase failures (standard PKCS#11 CKR codes / pyhanko text).
+        ml = msg.lower()
+        if "pinincorrect" in ml.replace("_", "") or "pin_incorrect" in ml or "incorrect pin" in ml:
+            return False, "BŁĘDNY PIN (PIN2 podpisu osobistego) — wpisz poprawny PIN."
+        if "pinlocked" in ml.replace("_", "") or "pin_locked" in ml:
+            return False, "PIN ZABLOKOWANY — odblokuj kartę PUK-iem w e-dowód menedżer."
+        if "pinexpired" in ml.replace("_", "") or "pin_expired" in ml:
+            return False, "PIN WYGASŁ — ustaw nowy PIN w e-dowód menedżer."
+        if "incompletecertificateinfo" in ml or "no certificate" in ml or "cert" in ml and "found" in ml:
+            return False, ("Brak certyfikatu PODPISU OSOBISTEGO na karcie — "
+                           "certyfikat może być nieaktywny (sprawa do urzędu, nie PIN).")
         return False, f"Błąd PKCS#11: {msg}"
 
 

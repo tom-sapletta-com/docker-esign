@@ -33,6 +33,19 @@ token podpisu, a pyhanko podpisuje. PIN wpisujesz na **PIN-padzie czytnika**.
 make check-cert CAN=123456    # headless: czy certyfikat podpisu jest widoczny?
 ```
 
+Narzędzie rozróżnia każdy błąd (kody `C_SetCAN`, baza 0x52, + cross-check PC/SC):
+
+| Kod | Znaczenie |
+|:--|:--|
+| `0x00` | OK — PACE nawiązane |
+| `0x53` | **BŁĘDNY CAN** (karta jest, CAN niepoprawny) |
+| `0x54` | **BRAK KARTY** — a jeśli PC/SC widzi kartę: **CZYTNIK ZACIĘTY** (przełącz USB) |
+| `0x56` | brak czytnika |
+| `0x57` | timeout | `0x58` czytnik odłączony | `0x59` anulowano |
+
+W fazie podpisu rozróżniane są też: błędny PIN2, PIN zablokowany, PIN wygasł,
+brak aktywnego certyfikatu podpisu.
+
 Alternatywnie **eDOSign przez noVNC** (`make run-novnc`) — oficjalne GUI, też
 robi C_SetCAN. Pliki `gov/edo-module/*` są w `.gitignore` (binaria własnościowe).
 

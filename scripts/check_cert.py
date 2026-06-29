@@ -14,9 +14,48 @@ Usage:  python3 -u scripts/check_cert.py <CAN>
 """
 import ctypes
 import os
+import subprocess
 import sys
 
 MODULE = os.environ.get("PKCS11_MODULE", "/opt/edo-module/e-dowod-pkcs11-64.so")
+
+# C_SetCAN / PACE return codes — reverse-engineered from the module: the
+# CKR_PACE_* string table is indexed from base 0x52 (0x54 = CARD_NOT_PRESENT
+# confirmed empirically with an empty reader; cmp $0x53 for INVALID_CAN found
+# in the disassembly). 0x00 = CKR_OK on real success.
+PACE_CODES = {
+    0x00: ("OK", "PACE OK — kanał z kartą nawiązany"),
+    0x52: ("PACE_SUCCESS", "PACE OK"),
+    0x53: ("INVALID_CAN", "BŁĘDNY CAN — wpisz 6 cyfr z AWERSU karty (prawy dolny róg)"),
+    0x54: ("CARD_NOT_PRESENT", "BRAK KARTY w czytniku (albo czytnik zacięty — przełącz USB)"),
+    0x55: ("CARD_REMOVED", "KARTĘ WYJĘTO w trakcie operacji"),
+    0x56: ("READER_ABSENT", "BRAK CZYTNIKA"),
+    0x57: ("READER_TIMEOUT", "TIMEOUT czytnika — spróbuj ponownie"),
+    0x58: ("READER_REMOVED", "CZYTNIK ODŁĄCZONY w trakcie"),
+    0x59: ("OPERATION_CANCELED", "OPERACJA ANULOWANA (np. na PIN-padzie)"),
+    0x5A: ("OTHER_ERROR", "Inny błąd PACE"),
+}
+
+
+def pace_msg(rv):
+    name, desc = PACE_CODES.get(rv, ("UNKNOWN", f"nieznany kod"))
+    return f"CKR_PACE_{name} (0x{rv:08X}) — {desc}"
+
+
+def pcsc_card_state():
+    """Independent card presence via PC/SC (ATR visible before PACE).
+    Returns 'card' / 'no-card' / 'no-reader'."""
+    try:
+        out = subprocess.run(["opensc-tool", "--list-readers"],
+                             capture_output=True, text=True, timeout=5)
+        txt = out.stdout + out.stderr
+        for line in txt.splitlines():
+            parts = line.split()
+            if parts and parts[0].isdigit():
+                return "card" if parts[1] == "Yes" else "no-card"
+        return "no-reader"
+    except Exception:
+        return "no-reader"
 CK_RV = ctypes.c_ulong
 CKF_SERIAL_SESSION = 0x00000004
 CKO_CERTIFICATE = 0x00000001
@@ -86,14 +125,31 @@ def main():
         log("[✗] Moduł nie widzi czytnika — przełącz czytnik USB / make doctor")
         return 1
 
+    # Independent PC/SC check — distinguishes 'no card' from 'wrong CAN'
+    # authoritatively (ATR is visible before PACE).
+    card = pcsc_card_state()
+    log(f"[i] PC/SC: czytnik={'jest' if card!='no-reader' else 'brak'}, "
+        f"karta={'JEST' if card=='card' else 'BRAK'}")
+
     step(f"C_SetCAN (PACE, CAN={can.decode()})")
     rv = lib.C_SetCAN(can)
     if rv != 0:
-        log(f"FAIL rv=0x{rv:08X}")
-        log("[✗] PACE nieudane — błędny CAN (6 cyfr z awersu) albo brak karty.")
+        log(f"FAIL — {pace_msg(rv)}")
+        # Cross-check with PC/SC for an unambiguous verdict.
+        if card == "no-card":
+            log("[✗] BRAK KARTY: włóż e-Dowód do czytnika i powtórz.")
+        elif card == "no-reader":
+            log("[✗] BRAK CZYTNIKA: podłącz czytnik (make doctor).")
+        elif rv == 0x53:
+            log("[✗] BŁĘDNY CAN: karta jest, ale CAN niepoprawny — 6 cyfr z awersu.")
+        elif rv == 0x54 and card == "card":
+            log("[✗] CZYTNIK ZACIĘTY: karta fizycznie jest, ale moduł jej nie czyta "
+                "→ odłącz i podłącz czytnik USB (firmware), potem powtórz.")
+        else:
+            log("[✗] PACE nieudane — patrz kod wyżej.")
         return 1
     done()
-    log("[✓] PACE OK — kanał z kartą nawiązany")
+    log(f"[✓] {pace_msg(rv)}")
 
     step("C_GetSlotList (token_present)")
     nt = ctypes.c_ulong(0)
