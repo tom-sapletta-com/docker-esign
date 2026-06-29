@@ -58,24 +58,23 @@ class DockerEsignRunner:
         cmd.append(c.image_name)
         return cmd
 
-    def run(self, sign_file: Optional[str] = None, privileged: bool = False) -> int:
+    def run(self, sign_file: Optional[str] = None) -> int:
         """
         Start the e-signing Docker container.
 
-        If sign_file is given, it is expected to be relative to pdf_input_dir
-        and will be passed as CMD to the container.
+        If sign_file is given it is passed as CMD to the container.
+        Set config.privileged=False to restrict to --device passthrough only
+        (card may not be detected without full USB access).
         """
-        if privileged:
-            self.config.privileged = True
 
         device_path = resolve_usb_device(self.config)
         if device_path:
-            print(f"[esign] Found smartcard reader at: {device_path}")
+            print(f"[esign] Found smartcard reader at: {device_path}", flush=True)
         else:
             print(
                 "[esign] WARNING: Smartcard reader not detected via lsusb. "
                 "Container may not have access to the reader.",
-                file=sys.stderr,
+                file=sys.stderr, flush=True,
             )
 
         os.makedirs(self.config.pdf_input_dir, exist_ok=True)
@@ -87,7 +86,8 @@ class DockerEsignRunner:
         if sign_file:
             cmd.append(sign_file)
 
-        print(f"[esign] Starting container: {' '.join(cmd)}")
+        print(f"[esign] Starting container: {' '.join(cmd)}", flush=True)
+        sys.stdout.flush()
         result = subprocess.run(cmd)
         return result.returncode
 

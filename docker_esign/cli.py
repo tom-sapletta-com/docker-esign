@@ -19,7 +19,10 @@ def main() -> None:
 
     run_p = subparsers.add_parser("run", help="Run the e-signing container")
     run_p.add_argument("--file", "-f", default=None, help="PDF file to sign (relative to input dir)")
-    run_p.add_argument("--privileged", action="store_true", help="Run container in privileged mode")
+    run_p.add_argument(
+        "--no-privileged", action="store_true",
+        help="Disable privileged mode (card may not be detected — use --device instead)",
+    )
     run_p.add_argument("--novnc", action="store_true", help="Enable noVNC web GUI on port 6080")
     run_p.add_argument("--input-dir", default="./pdfs/input", help="Host directory with input PDFs")
     run_p.add_argument("--output-dir", default="./pdfs/output", help="Host directory for signed PDFs")
@@ -59,7 +62,9 @@ def main() -> None:
         sys.exit(0 if ok else 1)
 
     elif args.command == "run":
-        rc = runner.run(sign_file=args.file, privileged=args.privileged)
+        if args.no_privileged:
+            config.privileged = False
+        rc = runner.run(sign_file=args.file)
         sys.exit(rc)
 
     elif args.command == "status":

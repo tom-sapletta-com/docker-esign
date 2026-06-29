@@ -23,7 +23,7 @@ class EsignConfig:
     enable_novnc: bool = False
     novnc_port: int = NOVNC_PORT
     vnc_port: int = VNC_PORT
-    privileged: bool = False
+    privileged: bool = True   # required for cyberjack card access via libudev
     pdf_input_dir: str = "./pdfs/input"
     pdf_output_dir: str = "./pdfs/output"
     extra_docker_args: list = field(default_factory=list)
