@@ -63,7 +63,11 @@ class DockerEsignRunner:
             cmd += ["-v", f"{bus_dir}:{bus_dir}"]
 
         if c.enable_novnc:
-            cmd += ["-p", f"{c.novnc_port}:6080", "-p", f"{c.vnc_port}:5900"]
+            cmd += [
+                "-p", f"{c.novnc_port}:6080",
+                "-p", f"{c.vnc_port}:5900",
+                "-p", "5000:5000",   # upload service (upload.py)
+            ]
             # Run detached so the noVNC desktop keeps serving in the background.
             cmd.insert(2, "-d")
             cmd += ["-e", "ENABLE_NOVNC=1"]
@@ -107,10 +111,10 @@ class DockerEsignRunner:
         if self.config.enable_novnc and result.returncode == 0:
             print(
                 f"\n[esign] eDOSign uruchamia się w tle.\n"
-                f"[esign] Otwórz w przeglądarce: "
-                f"http://localhost:{self.config.novnc_port}/vnc.html\n"
-                f"[esign] Logi:   docker logs -f {self.config.container_name}\n"
-                f"[esign] Stop:   docker rm -f {self.config.container_name}",
+                f"[esign] eDOSign (GUI):  http://localhost:{self.config.novnc_port}/vnc.html\n"
+                f"[esign] Upload PDF:    http://localhost:5000\n"
+                f"[esign] Logi:          docker logs -f {self.config.container_name}\n"
+                f"[esign] Stop:          docker rm -f {self.config.container_name}",
                 flush=True,
             )
         return result.returncode
