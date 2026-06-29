@@ -45,6 +45,11 @@ class DockerEsignRunner:
 
         if c.privileged:
             cmd.append("--privileged")
+            # Mount host udev so libusb inside the container can resolve device
+            # metadata — without this the cyberjack IFD handler gets libudev fd=0
+            # and fails with "Open Port 0x200000 Failed".
+            if os.path.exists("/run/udev"):
+                cmd += ["-v", "/run/udev:/run/udev:ro"]
         elif device_path:
             cmd += ["--device", f"{device_path}:{device_path}"]
             # Also expose the full usb bus directory for libusb enumeration
@@ -120,8 +125,11 @@ class DockerEsignRunner:
             return "not_running"
         return result.stdout.strip()
 
-    def logs(self, follow: bool = False) -> None:
+    def logs(self, follow: bool = False, tail: Optional[str] = None) -> None:
         cmd = ["docker", "logs", self.config.container_name]
         if follow:
             cmd.append("-f")
+        if tail is not None:
+            cmd += ["--tail", tail]
+        print(f"[esign] Logs: {' '.join(cmd)}", flush=True)
         subprocess.run(cmd)

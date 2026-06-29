@@ -57,8 +57,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pcscd pcsc-tools libpcsclite1 libccid opensc \
     libusb-1.0-0 usbutils \
     python3 python3-flask python3-pip python3-cryptography \
-    # noVNC stack: virtual display + VNC + browser bridge + minimal WM
-    xvfb x11vnc novnc websockify fluxbox net-tools \
+    # noVNC stack: virtual display + VNC + browser bridge + minimal WM + file manager
+    xvfb x11vnc novnc websockify fluxbox net-tools xterm pcmanfm \
     # eDOSign (Java/JavaFX GTK) GUI runtime libraries
     libgtk-3-0 libxtst6 libxss1 libnss3 libxrender1 libxext6 libx11-6 \
     libgl1 libfontconfig1 libfreetype6 libxi6 libxrandr2 libxcursor1 \
@@ -66,6 +66,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 libatk1.0-0 libatk-bridge2.0-0 \
     libxkbcommon0 libdbus-1-3 ca-certificates \
     && pip3 install --no-cache-dir 'pyhanko[opentype]' python-pkcs11 \
+    # endesive --no-deps: we use only pdf.verify (cryptography+asn1crypto already
+    # present); its pykcs11 dep needs a C toolchain we don't want in runtime.
+    && pip3 install --no-cache-dir --no-deps endesive \
     && rm -rf /root/.cache/pip /var/lib/apt/lists/*
 
 # Compiled pcsc-cyberjack IFD handler
@@ -81,6 +84,16 @@ RUN mkdir -p /etc/udev/rules.d && \
     > /etc/udev/rules.d/93-cyberjack.rules
 
 RUN ldconfig
+
+# Fluxbox right-click desktop menu with file manager and terminal
+RUN mkdir -p /root/.fluxbox && printf '%s\n' \
+    '[begin] (Menu)' \
+    '  [exec] (Menedżer plików — /pdfs) {pcmanfm /pdfs}' \
+    '  [exec] (Terminal) {xterm}' \
+    '  [separator]' \
+    '  [restart] (Restart WM) {}' \
+    '[end]' \
+    > /root/.fluxbox/menu
 
 WORKDIR /pdfs
 RUN mkdir -p /pdfs/input /pdfs/output

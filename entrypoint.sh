@@ -31,6 +31,26 @@ else
     fail "pcscd nie uruchomił się"; grep -i "error\|fail" /tmp/pcscd.log | tail -5; exit 1
 fi
 
+# ── reader health check ───────────────────────────────────────────────────────
+# The cyberjack firmware can get stuck after a previous session ("Open Port
+# 0x200000 Failed"): the reader is still enumerated on USB but pcscd cannot open
+# it, and only a physical unplug/replug recovers it. Detect and guide the user.
+check_reader_health() {
+    if opensc-tool --list-readers 2>/dev/null | grep -qE "^[0-9]+[[:space:]]+(Yes|No)"; then
+        ok "Czytnik zainicjalizowany przez pcscd"
+        return 0
+    fi
+    if grep -q "Open Port 0x200000 Failed" /tmp/pcscd.log 2>/dev/null; then
+        fail "Czytnik jest na USB, ale w ZACIĘTYM stanie firmware (Open Port Failed)."
+        warn "  → Odłącz i podłącz ponownie czytnik cyberJack, potem uruchom kontener jeszcze raz."
+        warn "    (pcscd ma hotplug — po przełączeniu wykryje czytnik bez restartu)"
+    else
+        warn "Brak zainicjalizowanego czytnika — podłącz czytnik z kartą e-Dowód."
+    fi
+    return 1
+}
+check_reader_health || true
+
 # ── noVNC + eDOSign GUI mode ─────────────────────────────────────────────────
 # Runs the official PWPW eDOSign app on a virtual display, streamed to the
 # browser via noVNC. The smartcard is reachable through the pcscd started above,
@@ -51,10 +71,21 @@ if [ "${ENABLE_NOVNC:-0}" = "1" ]; then
 
     if [ -x /opt/edo-sign/bin/eDOSign ]; then
         ok "Uruchamiam eDOSign…"
-        # eDOSign downloads TSL/CA lists on first run — needs network.
+        # eDOSign (jpackage/JavaFX) writes user data and a single-instance lock
+        # to $HOME/eDOSign/. The lock survives container restarts and crashes,
+        # so remove it before every start to avoid "nie można zablokować pliku".
+        mkdir -p "$HOME/eDOSign"
         cd /opt/edo-sign
         while true; do
-            ./bin/eDOSign >/tmp/edosign.log 2>&1 || warn "eDOSign zakończył się — restart za 3s"
+            rm -f "$HOME/eDOSign"/*.lock "$HOME/eDOSign"/.lock 2>/dev/null || true
+            # Also kill any zombie Java processes that might hold the lock via socket
+            pkill -f 'eDOSign' 2>/dev/null || true
+            sleep 1
+            ./bin/eDOSign >>/tmp/edosign.log 2>&1 || {
+                warn "eDOSign zakończył się — ostatnie logi:"
+                tail -10 /tmp/edosign.log | sed 's/^/  /'
+                warn "Restart za 3s…"
+            }
             sleep 3
         done
     else
@@ -72,7 +103,13 @@ fi
 
 # ── CLI signing mode ──────────────────────────────────────────────────────────
 if [ -z "${1:-}" ]; then
-    warn "Brak pliku do podpisania. Oczekuję na pcscd…"
+    echo ""
+    warn "Nie podano pliku do podpisania ani trybu pracy. Dostępne opcje:"
+    echo "    • docker-esign run --file <plik.pdf>   — podpisz PDF (pdfs/input → pdfs/output)"
+    echo "    • docker-esign run --novnc             — oficjalny eDOSign w przeglądarce (:6080)"
+    echo "    • ENABLE_WEB=1                          — webowy upload→podpis→download (:5000)"
+    echo ""
+    warn "Czekam na zdarzenia pcscd (hotplug). Ctrl-C aby zakończyć."
     wait "$PCSCD_PID"
     exit 0
 fi

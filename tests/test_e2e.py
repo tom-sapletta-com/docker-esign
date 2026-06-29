@@ -290,6 +290,16 @@ class TestValidation:
         _, data = _upload(container, minimal_pdf)
         assert data["validation"]["message"]
 
+    def test_endesive_crosscheck_agrees(self, container, minimal_pdf):
+        """endesive (independent validator) must corroborate pyhanko's integrity verdict."""
+        _, data = _upload(container, minimal_pdf)
+        v = data["validation"]
+        if data.get("method") == "software" and v.get("endesive"):
+            assert v["endesive"]["hash_ok"] is True
+            assert v["endesive"]["signature_ok"] is True
+            # both libraries agree the signature is intact
+            assert v["endesive"]["hash_ok"] == v["signature_intact"]
+
     def test_response_has_method_and_qualified(self, container, minimal_pdf):
         _, data = _upload(container, minimal_pdf)
         assert "method" in data

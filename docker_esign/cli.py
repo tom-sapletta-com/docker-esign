@@ -29,7 +29,10 @@ def main() -> None:
     run_p.add_argument("--image", default="docker-esign-ubuntu", help="Docker image name")
 
     subparsers.add_parser("status", help="Show container status")
-    subparsers.add_parser("logs", help="Show container logs")
+
+    logs_p = subparsers.add_parser("logs", help="Show container logs")
+    logs_p.add_argument("--follow", "-f", action="store_true", help="Follow log output (like tail -f)")
+    logs_p.add_argument("--tail", "-n", default=None, metavar="N", help="Show last N lines (default: all)")
 
     detect_p = subparsers.add_parser("detect", help="Detect smartcard reader via lsusb")
     detect_p.add_argument("--vendor", default="0c4b", help="USB vendor ID")
@@ -71,7 +74,7 @@ def main() -> None:
         print(runner.status())
 
     elif args.command == "logs":
-        runner.logs(follow=True)
+        runner.logs(follow=args.follow, tail=args.tail)
 
 
 if __name__ == "__main__":

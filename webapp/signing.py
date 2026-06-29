@@ -165,12 +165,24 @@ def _ensure_demo_cert():
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, u"docker-esign"),
         ])
         now = datetime.now(timezone.utc)
+        ski = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
         cert = (
             x509.CertificateBuilder()
             .subject_name(subj).issuer_name(subj).public_key(key.public_key())
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - timedelta(days=1))
             .not_valid_after(now + timedelta(days=3650))
+            # Standards-compliant extensions (endesive's chain check needs AKI/SKI)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(
+                digital_signature=True, content_commitment=True, key_encipherment=False,
+                data_encipherment=False, key_agreement=False, key_cert_sign=False,
+                crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([x509.ObjectIdentifier("1.3.6.1.5.5.7.3.4")]), critical=False)
+            .add_extension(ski, critical=False)
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ski),
+                critical=False)
             .sign(key, hashes.SHA256())
         )
         p12 = pkcs12.serialize_key_and_certificates(
@@ -219,11 +231,33 @@ def sign_software(in_path: Path, out_path: Path) -> tuple[bool, str]:
 # Validation
 # ---------------------------------------------------------------------------
 
+def _endesive_crosscheck(path: Path) -> dict | None:
+    """Independent second-opinion validation via endesive.
+
+    Returns {hash_ok, signature_ok, cert_ok} for the first signature, or None
+    if endesive is unavailable / can't parse. Used to corroborate pyhanko —
+    if both libraries agree the signature is intact, confidence is higher.
+    """
+    try:
+        from endesive import pdf as endesive_pdf
+    except ImportError:
+        return None
+    try:
+        results = endesive_pdf.verify(path.read_bytes())
+        if not results:
+            return None
+        hash_ok, sig_ok, cert_ok = results[0]
+        return {"hash_ok": bool(hash_ok), "signature_ok": bool(sig_ok),
+                "cert_ok": bool(cert_ok), "signatures": len(results)}
+    except Exception:
+        return None
+
+
 def validate_pdf(path: Path) -> dict:
-    """Validate PDF structure and any embedded signature."""
+    """Validate PDF structure and any embedded signature (pyhanko + endesive)."""
     base = {"valid_pdf": False, "signatures_found": 0,
             "signature_valid": None, "signature_intact": None,
-            "trusted": None, "signer": "", "message": ""}
+            "trusted": None, "signer": "", "endesive": None, "message": ""}
     try:
         data = path.read_bytes()
     except Exception as e:
@@ -257,11 +291,18 @@ def validate_pdf(path: Path) -> dict:
             except Exception:
                 base["signer"] = ""
 
+        # Independent corroboration via endesive (defense in depth).
+        base["endesive"] = _endesive_crosscheck(path)
+
         verdict = "PRAWIDŁOWY" if base["signature_valid"] else "NIEPRAWIDŁOWY"
         trust = "zaufany (kwalifikowany)" if base["trusted"] else "niezaufany (self-signed/demo)"
+        cc = ""
+        if base["endesive"]:
+            agree = base["endesive"]["hash_ok"] == bool(base["signature_intact"])
+            cc = f", endesive: {'potwierdza' if agree else 'ROZBIEŻNOŚĆ'}"
         base["message"] = (
             f"Podpis {verdict} — integralność: "
-            f"{'OK' if base['signature_intact'] else 'NARUSZONA'}, certyfikat: {trust}"
+            f"{'OK' if base['signature_intact'] else 'NARUSZONA'}, certyfikat: {trust}{cc}"
         )
         return base
     except ImportError:

@@ -74,7 +74,10 @@ Wgrywasz PDF, a serwer w 4 krokach: sprawdza **czytnik** → wykrywa **kartę**
 | `software` | brak karty/modułu | prawdziwy podpis PAdES certyfikatem self-signed (**niekwalifikowany**, ale `intact=OK`) |
 | `copy` | PDF nieczytelny dla pyhanko | kopia bez podpisu |
 
-Każdy podpis jest weryfikowany (pyhanko): integralność, ważność, zaufanie.
+Każdy podpis jest weryfikowany **dwoma niezależnymi bibliotekami**:
+**pyhanko** (integralność, ważność, zaufanie) oraz **endesive** (cross-check
+hash/podpis) — gdy obie potwierdzą integralność, pewność jest większa
+(odpowiedź zawiera pole `validation.endesive`).
 
 ## Podpis kwalifikowany e-Dowód
 
