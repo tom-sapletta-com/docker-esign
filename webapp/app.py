@@ -1,160 +1,20 @@
 """docker-esign web interface: upload PDF → sign → validate → preview."""
 
-import re
-import shutil
-import subprocess
+import sys
 import uuid
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string, request, send_file
+
+# Shared signing/validation logic (also used by the CLI entrypoint).
+sys.path.insert(0, str(Path(__file__).parent))
+import signing  # noqa: E402
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB
 
 UPLOAD_DIR = Path("/tmp/uploads")
 OUTPUT_DIR = Path("/pdfs/output")
-OPENSC_PKCS11 = "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so"
-
-
-# ---------------------------------------------------------------------------
-# Device check
-# ---------------------------------------------------------------------------
-
-def _check_reader() -> dict:
-    """Return reader/card status via opensc-tool."""
-    try:
-        r = subprocess.run(
-            ["opensc-tool", "--list-readers"],
-            capture_output=True, text=True, timeout=5,
-        )
-        output = (r.stdout + r.stderr).strip()
-        no_readers = (not output) or "No smart card readers" in output
-        connected = not no_readers
-        # opensc prints "ATR: XX XX ..." on the same line as the reader name when card present
-        card_present = connected and "ATR:" in output
-        # extract reader name (first numbered reader line, e.g. "0: REINER SCT ...")
-        reader_name = ""
-        if connected:
-            for line in output.splitlines():
-                m = re.match(r"^\s*\d+:\s*(.+)", line)
-                if m:
-                    reader_name = re.sub(r"\s*\[.*", "", m.group(1)).strip()
-                    break
-        return {
-            "connected": connected,
-            "card_present": card_present,
-            "reader_name": reader_name,
-            "output": output[:600],
-        }
-    except subprocess.TimeoutExpired:
-        return {"connected": False, "card_present": False, "reader_name": "", "output": "Timeout opensc-tool"}
-    except Exception as e:
-        return {"connected": False, "card_present": False, "reader_name": "", "output": str(e)}
-
-
-# ---------------------------------------------------------------------------
-# Signing
-# ---------------------------------------------------------------------------
-
-def _sign_pkcs11(in_path: Path, out_path: Path, pin: str) -> tuple[bool, str]:
-    """Attempt real signing via PKCS#11 (opensc) + pyhanko."""
-    try:
-        from pyhanko.config.pkcs11 import PKCS11SignatureConfig
-        from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
-        from pyhanko.sign import signers
-        from pyhanko.sign.pkcs11 import PKCS11SigningContext
-
-        if not Path(OPENSC_PKCS11).exists():
-            return False, f"Brak biblioteki PKCS#11: {OPENSC_PKCS11}"
-
-        cfg = PKCS11SignatureConfig(module_path=OPENSC_PKCS11, slot_no=0)
-        with PKCS11SigningContext(config=cfg, user_pin=pin or None) as signer:
-            with open(in_path, "rb") as inf, open(out_path, "wb") as outf:
-                w = IncrementalPdfFileWriter(inf)
-                meta = signers.PdfSignatureMetadata(field_name="Sig1")
-                signers.sign_pdf(w, meta, signer=signer, output=outf)
-
-        return True, "Podpisano pomyślnie certyfikatem z karty e-Dowód"
-    except ImportError:
-        return False, "pyhanko niedostępne w tym środowisku"
-    except Exception as e:
-        msg = str(e)
-        if "TokenNotRecognised" in msg or "No token" in msg:
-            return False, (
-                "Karta nie rozpoznana przez opensc-pkcs11. "
-                "E-Dowód wymaga biblioteki cryptoeID (libcryptoeID.so) "
-                "lub pełnej konfiguracji opensc dla kart polskich."
-            )
-        return False, f"Błąd PKCS#11: {msg}"
-
-
-def _sign_demo(in_path: Path, out_path: Path) -> str:
-    shutil.copy2(in_path, out_path)
-    return "Tryb demo – kopia bez podpisu kryptograficznego (brak karty / czytnika)"
-
-
-# ---------------------------------------------------------------------------
-# PDF validation
-# ---------------------------------------------------------------------------
-
-def _validate_pdf(path: Path) -> dict:
-    """Validate PDF structure and embedded signatures."""
-    base = {"valid_pdf": False, "signatures_found": 0, "signature_valid": None, "message": ""}
-    try:
-        data = path.read_bytes()
-    except Exception as e:
-        return {**base, "message": str(e)}
-
-    if not data.startswith(b"%PDF-"):
-        return {**base, "message": "Nieprawidłowy plik – brak nagłówka %PDF-"}
-    if b"%%EOF" not in data:
-        return {**base, "valid_pdf": False, "message": "Uszkodzony PDF – brak znacznika %%EOF"}
-
-    base["valid_pdf"] = True
-    # Rough signature count from ByteRange markers (each signed revision has one)
-    sig_count = len(re.findall(rb"/ByteRange\s*\[", data))
-    base["signatures_found"] = sig_count
-
-    # Try pyhanko for deep validation
-    try:
-        from pyhanko.pdf_utils.reader import PdfFileReader
-        from pyhanko.sign.validation import validate_pdf_signature
-
-        with open(path, "rb") as f:
-            reader = PdfFileReader(f)
-            sigs = list(reader.embedded_signatures)
-
-        base["signatures_found"] = len(sigs)
-
-        if not sigs:
-            return {**base, "message": "Brak podpisu kryptograficznego (tryb demo – kopia bez podpisu)"}
-
-        status = validate_pdf_signature(sigs[0])
-        valid = status.intact and status.valid
-        return {
-            **base,
-            "signatures_found": len(sigs),
-            "signature_valid": valid,
-            "message": (
-                f"Podpis {'prawidłowy ✓' if valid else 'NIEPRAWIDŁOWY ✗'} — "
-                f"integralność: {'OK' if status.intact else 'NARUSZONA'}, "
-                f"certyfikat: {'zaufany' if status.trusted else 'niezaufany'}"
-            ),
-        }
-    except ImportError:
-        msg = (
-            f"Znaleziono {sig_count} podpis(ów) (brak pyhanko do weryfikacji)"
-            if sig_count else "Brak podpisu kryptograficznego (tryb demo)"
-        )
-        return {**base, "message": msg}
-    except Exception:
-        # pyhanko can't parse the PDF structure (e.g. invalid xref in test files);
-        # fall back to basic check — no signatures detectable
-        msg = (
-            f"Znaleziono {sig_count} podpis(ów) (nieczytelny xref)"
-            if sig_count else "Brak podpisu kryptograficznego (tryb demo)"
-        )
-        return {**base, "message": msg}
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +28,7 @@ def index():
 
 @app.get("/reader")
 def reader_status():
-    return jsonify(_check_reader())
+    return jsonify(signing.check_reader())
 
 
 @app.post("/sign")
@@ -180,6 +40,7 @@ def sign():
         return jsonify(error="Tylko pliki PDF są akceptowane"), 400
 
     pin = request.form.get("pin", "")
+    can = request.form.get("can", "")  # Card Access Number for e-Dowód PACE
     uid = uuid.uuid4().hex[:8]
     stem = Path(f.filename).stem
     in_path = UPLOAD_DIR / f"{uid}_{stem}.pdf"
@@ -190,64 +51,18 @@ def sign():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     f.save(in_path)
 
-    # ── Step 1: reader check ──────────────────────────────────────────────
-    device = _check_reader()
-
-    # ── Step 2: sign ─────────────────────────────────────────────────────
-    signed = False
-    sign_msg = ""
-    if device["connected"] and device["card_present"]:
-        signed, sign_msg = _sign_pkcs11(in_path, out_path, pin)
-
-    if not signed:
-        reason = sign_msg or (
-            "Brak czytnika kart" if not device["connected"]
-            else "Brak karty w czytniku – włóż kartę e-Dowód"
-        )
-        _sign_demo(in_path, out_path)
-        sign_msg = f"Tryb demo — {reason}"
-
-    # ── Step 3: validate ─────────────────────────────────────────────────
-    validation = _validate_pdf(out_path)
-
-    steps = [
-        {
-            "step": "device",
-            "label": "Czytnik kart",
-            "ok": device["connected"],
-            "message": (
-                device["reader_name"] or "Czytnik wykryty"
-                if device["connected"] else "Brak czytnika kart"
-            ),
-        },
-        {
-            "step": "card",
-            "label": "Karta e-Dowód",
-            "ok": device["card_present"],
-            "message": "Karta wykryta w czytniku" if device["card_present"] else "Karta nieobecna",
-        },
-        {
-            "step": "sign",
-            "label": "Podpisywanie",
-            "ok": signed,
-            "message": sign_msg,
-        },
-        {
-            "step": "validate",
-            "label": "Weryfikacja podpisu",
-            "ok": validation["valid_pdf"] and (validation["signature_valid"] is not False),
-            "message": validation["message"],
-        },
-    ]
+    result = signing.process(in_path, out_path, pin=pin, edo_can=can or None)
 
     return jsonify(
         download=f"/download/{out_name}",
         preview=f"/preview/{out_name}",
         filename=out_name,
-        signed=signed,
-        steps=steps,
-        validation=validation,
-        device=device,
+        signed=result["signed"],
+        qualified=result["qualified"],
+        method=result["method"],
+        steps=result["steps"],
+        validation=result["validation"],
+        device=result["device"],
     )
 
 
@@ -341,8 +156,10 @@ input[type=file]{display:none}
 </div>
 
 <div class="pin-row">
-  <label for="pin">PIN karty (opcjonalny):</label>
-  <input type="password" id="pin" maxlength="8" placeholder="••••••" autocomplete="off">
+  <label for="can">CAN (e-Dowód):</label>
+  <input type="text" id="can" maxlength="6" placeholder="6 cyfr z karty" autocomplete="off">
+  <label for="pin">PIN:</label>
+  <input type="password" id="pin" maxlength="12" placeholder="••••••" autocomplete="off">
 </div>
 
 <button class="btn" id="signBtn" onclick="startSign()" disabled>Podpisz PDF</button>
@@ -405,7 +222,9 @@ async function startSign() {
   const fd = new FormData();
   fd.append('pdf', selectedFile);
   const pin = document.getElementById('pin').value;
+  const can = document.getElementById('can').value;
   if (pin) fd.append('pin', pin);
+  if (can) fd.append('can', can);
 
   try {
     const r = await fetch('/sign', { method: 'POST', body: fd });

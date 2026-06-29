@@ -3,17 +3,15 @@
 
 ## AI Cost Tracking
 
-![PyPI](https://img.shields.io/badge/pypi-costs-blue) ![Version](https://img.shields.io/badge/version-0.1.2-blue) ![Python](https://img.shields.io/badge/python-3.9+-blue) ![License](https://img.shields.io/badge/license-Apache--2.0-green)
-![AI Cost](https://img.shields.io/badge/AI%20Cost-$0.15-orange) ![Human Time](https://img.shields.io/badge/Human%20Time-1.0h-blue) ![Model](https://img.shields.io/badge/Model-openrouter%2Fqwen%2Fqwen3--coder--next-lightgrey)
+![PyPI](https://img.shields.io/badge/pypi-costs-blue) ![Version](https://img.shields.io/badge/version-0.1.31-blue) ![Python](https://img.shields.io/badge/python-3.9+-blue) ![License](https://img.shields.io/badge/license-Apache--2.0-green)
+![AI Cost](https://img.shields.io/badge/AI%20Cost-$0.07-orange) ![Human Time](https://img.shields.io/badge/Human%20Time-1.4h-blue) ![Model](https://img.shields.io/badge/Model-openrouter%2Fqwen%2Fqwen3--coder--next-lightgrey)
 
-- 🤖 **LLM usage:** $0.1500 (1 commits)
-- 👤 **Human dev:** ~$100 (1.0h @ $100/h, 30min dedup)
+- 🤖 **LLM usage:** $0.0674 (4 commits)
+- 👤 **Human dev:** ~$144 (1.4h @ $100/h, 30min dedup)
 
 Generated on 2026-06-29 using [openrouter/qwen/qwen3-coder-next](https://openrouter.ai/qwen/qwen3-coder-next)
 
 ---
-
-
 
 Python package uruchamiający aplikację do podpisywania PDF w kontenerze Docker z przekazaniem czytnika kart (REINER SCT cyberJack) przez USB passthrough.
 
@@ -42,14 +40,14 @@ docker-esign detect
 # Zbuduj obraz Docker
 docker-esign build
 
-# Uruchom kontener (auto-wykrywa czytnik przez lsusb)
+# Uruchom kontener (auto-wykrywa czytnik, domyślnie --privileged)
 docker-esign run
 
-# Podpisz konkretny plik
+# Podpisz konkretny plik (pdfs/input/ → pdfs/output/)
 docker-esign run --file dokument.pdf
 
-# Tryb uprzywilejowany (do testów)
-docker-esign run --privileged
+# Bez trybu uprzywilejowanego (tylko --device; karta może nie być wykryta)
+docker-esign run --no-privileged
 
 # GUI przez noVNC (http://localhost:6080)
 docker-esign run --novnc
@@ -58,6 +56,44 @@ docker-esign run --novnc
 docker-esign status
 docker-esign logs
 ```
+
+### Interfejs webowy (upload → podpis → download)
+
+```bash
+docker compose up         # http://localhost:5000
+```
+
+Wgrywasz PDF, a serwer w 4 krokach: sprawdza **czytnik** → wykrywa **kartę**
+(ATR) → **podpisuje** → **weryfikuje** podpis i pokazuje **podgląd** PDF.
+
+## Tryby podpisu
+
+| Metoda | Kiedy | Wynik |
+|:--|:--|:--|
+| `pkcs11` | karta obecna + moduł PKCS#11 rozpoznaje kartę | podpis **kwalifikowany** |
+| `software` | brak karty/modułu | prawdziwy podpis PAdES certyfikatem self-signed (**niekwalifikowany**, ale `intact=OK`) |
+| `copy` | PDF nieczytelny dla pyhanko | kopia bez podpisu |
+
+Każdy podpis jest weryfikowany (pyhanko): integralność, ważność, zaufanie.
+
+## Podpis kwalifikowany e-Dowód
+
+Stock `opensc-pkcs11.so` **nie rozpoznaje** karty e-Dowód (`Unsupported card`,
+historyczne bajty `GCPC` = aplet PWPW). Wymagany jest oficjalny stack z gov.pl:
+
+- **eDOSign** + **e-dowód menedżer** (`.run`, tylko 64-bit, Ubuntu/Debian/CentOS)
+  z [gov.pl/web/mswia/oprogramowanie-do-pobrania](https://www.gov.pl/web/mswia/oprogramowanie-do-pobrania)
+- Karta jest chroniona **PACEv2** — wymaga **CAN** (6 cyfr z karty) do nawiązania kanału.
+
+Po zainstalowaniu modułu wskaż go przez zmienne środowiskowe:
+
+```bash
+docker-esign run --file dokument.pdf \
+  -e PKCS11_MODULE=/usr/lib/e-dowod-pkcs11-64.so \
+  -e EDO_CAN=123456 -e SIGN_PIN=...
+```
+
+W interfejsie webowym pola **CAN** i **PIN** są dostępne w formularzu.
 
 ## Lub przez docker-compose
 
@@ -77,10 +113,22 @@ docker_esign/
   usb.py          # wykrywanie czytnika przez lsusb
   runner.py       # DockerEsignRunner (build/run/status/logs)
   cli.py          # CLI: docker-esign detect|build|run|status|logs
-Dockerfile        # Ubuntu 22.04 + pcscd + opensc + libccid
-entrypoint.sh     # start pcscd, pcsc_scan, opcjonalne podpisywanie
+webapp/
+  app.py          # Flask: upload → /sign → /download → /preview
+  signing.py      # współdzielona logika: reader/card/sign/validate (PKCS#11 + software)
+tests/
+  test_e2e.py     # 60+ testów e2e (HTTP endpoints, sign, validate, preview)
+Dockerfile        # Ubuntu 22.04 + pcscd + opensc + pcsc-cyberjack + pyhanko
+entrypoint.sh     # start pcscd → tryb web | CLI signing (signing.py)
 docker-compose.yml
 pyproject.toml
+```
+
+## Testy
+
+```bash
+pip install pytest
+python3 -m pytest tests/        # uruchamia kontener i testuje pełny flow
 ```
 
 ## Znane ograniczenia

@@ -63,19 +63,25 @@ def container():
 
 @pytest.fixture(scope="session")
 def minimal_pdf() -> bytes:
-    """Minimal valid PDF-1.4 document (one page, one text element)."""
-    return (
-        b"%PDF-1.4\n"
-        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
-        b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
-        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]"
-        b"/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n"
-        b"4 0 obj<</Length 44>>stream\n"
-        b"BT /F1 18 Tf 100 700 Td (Test PDF) Tj ET\n"
-        b"endstream\nendobj\n"
-        b"5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
-        b"xref\n0 6\n"
-        b"0000000000 65535 f\n0000000009 00000 n\n0000000058 00000 n\n"
-        b"0000000115 00000 n\n0000000266 00000 n\n0000000360 00000 n\n"
-        b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n441\n%%EOF"
-    )
+    """Structurally valid PDF-1.7 with correct xref offsets (signable by pyhanko)."""
+    objs = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]"
+        b"/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+        b"<</Length 58>>\nstream\nBT /F1 16 Tf 40 120 Td (docker-esign test PDF) Tj ET\nendstream",
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ]
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    for i, body in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref_pos = len(out)
+    n = len(objs) + 1
+    out += f"xref\n0 {n}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += f"trailer\n<</Size {n}/Root 1 0 R>>\nstartxref\n{xref_pos}\n%%EOF".encode()
+    return bytes(out)

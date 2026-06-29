@@ -248,11 +248,13 @@ class TestSignSteps:
         steps = self._steps_map(container, minimal_pdf)
         assert len(steps["validate"]["message"]) > 5
 
-    def test_no_card_means_sign_step_false(self, container, minimal_pdf):
-        """Without a real card, signing cannot succeed."""
-        steps = self._steps_map(container, minimal_pdf)
+    def test_no_card_means_not_qualified(self, container, minimal_pdf):
+        """Without a real card, signing can still succeed via software fallback,
+        but it must not be a qualified (pkcs11) signature."""
+        _, data = _upload(container, minimal_pdf)
+        steps = {s["step"]: s for s in data["steps"]}
         if not steps["card"]["ok"]:
-            assert not steps["sign"]["ok"], "sign step=ok but card was absent"
+            assert data["qualified"] is False, "qualified=True but card was absent"
 
 
 # ---------------------------------------------------------------------------
@@ -268,15 +270,32 @@ class TestValidation:
         _, data = _upload(container, minimal_pdf)
         assert isinstance(data["validation"]["signatures_found"], int)
 
-    def test_demo_mode_has_zero_signatures(self, container, minimal_pdf):
+    def test_signed_pdf_has_embedded_signature(self, container, minimal_pdf):
+        """Software fallback produces a REAL signature → at least one ByteRange."""
         _, data = _upload(container, minimal_pdf)
-        # In demo mode (no real card) there should be no embedded signature
-        if not data["signed"]:
-            assert data["validation"]["signatures_found"] == 0
+        if data["signed"]:
+            assert data["validation"]["signatures_found"] >= 1
+
+    def test_software_signature_is_intact(self, container, minimal_pdf):
+        """A software-cert signature must validate as intact (valid), if not qualified."""
+        _, data = _upload(container, minimal_pdf)
+        if data["signed"] and data.get("method") == "software":
+            v = data["validation"]
+            assert v["signature_valid"] is True
+            assert v["signature_intact"] is True
+            # self-signed demo cert → not trusted
+            assert v["trusted"] in (False, None)
 
     def test_validation_message_non_empty(self, container, minimal_pdf):
         _, data = _upload(container, minimal_pdf)
         assert data["validation"]["message"]
+
+    def test_response_has_method_and_qualified(self, container, minimal_pdf):
+        _, data = _upload(container, minimal_pdf)
+        assert "method" in data
+        assert data["method"] in ("pkcs11", "software", "copy", "none")
+        assert "qualified" in data
+        assert isinstance(data["qualified"], bool)
 
 
 # ---------------------------------------------------------------------------
@@ -355,10 +374,17 @@ class TestDownload:
             status = e.code
         assert status in (400, 404, 405)
 
-    def test_size_matches_upload(self, container, minimal_pdf):
+    def test_signed_size_relative_to_upload(self, container, minimal_pdf):
+        """A real signature ADDS bytes; a plain copy keeps the same size."""
         _, data = _upload(container, minimal_pdf, filename="sizecheck.pdf")
         _, body, _ = _get(f"{container}{data['download']}")
-        assert len(body) == len(minimal_pdf)
+        if data.get("method") == "copy":
+            assert len(body) == len(minimal_pdf)
+        else:
+            # signed PDF embeds a CMS signature → strictly larger than the input
+            assert len(body) > len(minimal_pdf), (
+                f"signed output ({len(body)}) not larger than input ({len(minimal_pdf)})"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -446,9 +472,20 @@ class TestFullFlow:
             for key in ("step", "label", "ok", "message"):
                 assert key in step, f"Step {step.get('step')} missing key '{key}'"
 
-    def test_signed_false_in_demo_mode(self, container, minimal_pdf):
-        """When reader/card unavailable, signed must be False."""
+    def test_not_qualified_without_card(self, container, minimal_pdf):
+        """Without a real card, the signature can never be qualified (pkcs11)."""
         _, data = _upload(container, minimal_pdf)
         steps = {s["step"]: s for s in data["steps"]}
         if not steps.get("card", {}).get("ok"):
-            assert data["signed"] is False
+            assert data["qualified"] is False
+            assert data["method"] != "pkcs11"
+
+    def test_software_fallback_signs_without_card(self, container, minimal_pdf):
+        """Even without a card, the software fallback should produce a signature."""
+        _, data = _upload(container, minimal_pdf)
+        steps = {s["step"]: s for s in data["steps"]}
+        if not steps.get("card", {}).get("ok"):
+            # software fallback signs; only a malformed PDF would drop to copy
+            assert data["method"] in ("software", "copy")
+            if data["method"] == "software":
+                assert data["signed"] is True
