@@ -27,6 +27,11 @@ from pathlib import Path
 logging.getLogger("pyhanko_certvalidator").setLevel(logging.CRITICAL)
 logging.getLogger("pyhanko").setLevel(logging.CRITICAL)
 
+import warnings
+# endesive/cryptography emit DeprecationWarnings about non-positive serial numbers
+# in older embedded certificates — irrelevant for our pipeline, suppress globally.
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+
 # Path where the generated demo signing certificate is cached (PKCS#12).
 DEMO_CERT_PATH = Path(os.environ.get("DEMO_CERT_PATH", "/tmp/docker-esign-demo-signer.p12"))
 DEMO_CERT_PASSWORD = b"docker-esign"
@@ -243,7 +248,15 @@ def _endesive_crosscheck(path: Path) -> dict | None:
     except ImportError:
         return None
     try:
-        results = endesive_pdf.verify(path.read_bytes())
+        import contextlib, io
+        # endesive prints "***** failed certificate verification" and related
+        # messages to stdout and emits DeprecationWarnings — suppress both so
+        # they don't pollute our structured output.
+        with contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()), \
+             warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            results = endesive_pdf.verify(path.read_bytes())
         if not results:
             return None
         hash_ok, sig_ok, cert_ok = results[0]

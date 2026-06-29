@@ -39,11 +39,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxi6 libsm6 libice6 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY gov/eDOSign-1.13.13.run /tmp/eDOSign.run
-RUN mkdir -p /usr/share/applications && chmod +x /tmp/eDOSign.run && \
-    /tmp/eDOSign.run in --accept-licenses --default-answer --confirm-command \
-      || true   # installer exits non-zero on desktop-integration steps; app is installed
-RUN test -x /opt/edo-sign/bin/eDOSign  # fail the build if extraction didn't produce the app
+# Copy the whole gov/ dir (always present via gov/README.md) so the build works
+# even when the large *.run installers are absent — eDOSign is then skipped.
+COPY gov/ /govsrc/
+RUN mkdir -p /usr/share/applications /opt/edo-sign && \
+    run=$(ls /govsrc/eDOSign-*.run 2>/dev/null | head -1); \
+    if [ -n "$run" ]; then \
+        echo "Installing eDOSign from $run"; \
+        chmod +x "$run"; \
+        "$run" in --accept-licenses --default-answer --confirm-command || true; \
+        test -x /opt/edo-sign/bin/eDOSign || { echo "ERROR: eDOSign extraction failed"; exit 1; }; \
+    else \
+        echo "No gov/eDOSign-*.run present — building WITHOUT the eDOSign GUI."; \
+    fi
 
 
 # ─────────────────────────────────────────────────────────────────────────────

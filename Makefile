@@ -1,26 +1,75 @@
-IMAGE   := docker-esign-ubuntu
+IMAGE     := docker-esign-ubuntu
 CONTAINER := esign-runner
 
-.PHONY: build run run-novnc stop restart restart-novnc logs status
+# Use the venv entrypoint if present, otherwise rely on PATH.
+ESIGN := $(shell [ -x .venv/bin/docker-esign ] && echo .venv/bin/docker-esign || echo docker-esign)
+PYTHON := $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)
+FILE        ?=
+DEFAULT_PDF ?= dokument.pdf
 
-build:
-	docker-esign build
+.DEFAULT_GOAL := help
+.PHONY: help install build run run-novnc web sign default test test-e2e stop restart restart-novnc logs status clean
 
-stop:
+help:  ## Show this help
+	@echo "docker-esign — dostępne polecenia:"
+	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
+	  awk 'BEGIN{FS=":.*## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@echo ""
+	@echo "Przykłady:"
+	@echo "  make install            # pip install -e . (w .venv)"
+	@echo "  make build              # zbuduj obraz Docker (z eDOSign jeśli gov/*.run)"
+	@echo "  make run-novnc          # oficjalny eDOSign w przeglądarce → :6080"
+	@echo "  make web                # webowy upload→podpis→download → :5000"
+	@echo "  make sign FILE=umowa.pdf  # podpisz pdfs/input/umowa.pdf"
+	@echo "  make test               # testy e2e (uruchamia kontener)"
+
+install:  ## Install the Python package into .venv (editable)
+	$(PYTHON) -m pip install -e .
+
+build:  ## Build the Docker image
+	$(ESIGN) build
+
+stop:  ## Remove the running container
 	docker rm -f $(CONTAINER) 2>/dev/null || true
+	docker rm -f esign-web esign-edosign 2>/dev/null || true
 
-run: stop
-	docker-esign run
+run: stop  ## Run container (auto-detect reader; prints available modes)
+	$(ESIGN) run
 
-run-novnc: stop
-	docker-esign run --novnc
+run-novnc: stop  ## Run official eDOSign GUI via noVNC (http://localhost:6080)
+	$(ESIGN) run --novnc
 
-restart: build stop run
+web: stop  ## Run the web upload/sign/download UI (http://localhost:5000)
+	docker run -d --name esign-web --privileged \
+	  -v "$(PWD)/pdfs/output:/pdfs/output" -p 5000:5000 -e ENABLE_WEB=1 $(IMAGE)
+	@echo "Web UI: http://localhost:5000"
 
-restart-novnc: build stop run-novnc
+sign: stop  ## Sign a PDF: make sign FILE=name.pdf (from pdfs/input/)
+	@test -n "$(FILE)" || { echo "Użycie: make sign FILE=nazwa.pdf"; exit 1; }
+	$(ESIGN) run --file "$(FILE)"
 
-logs:
-	docker-esign logs -f
+default: stop  ## Sign the default test PDF (dokument.pdf) end-to-end
+	@mkdir -p pdfs/input pdfs/output
+	@test -f "$(DEFAULT_PDF)" && cp -f "$(DEFAULT_PDF)" pdfs/input/ || true
+	@test -f pdfs/input/$(DEFAULT_PDF) || { echo "Brak pliku: pdfs/input/$(DEFAULT_PDF)"; exit 1; }
+	$(ESIGN) run --file $(DEFAULT_PDF)
 
-status:
-	docker-esign status
+test:  ## Sequential integration test — runs each stage and shows logs
+	bash tests/integration.sh
+
+test-e2e:  ## Run only the pytest e2e suite (starts a container)
+	$(PYTHON) -m pytest tests/test_e2e.py -q
+
+restart: build stop run  ## Rebuild + restart (CLI mode)
+
+restart-novnc: build stop run-novnc  ## Rebuild + restart (eDOSign noVNC mode)
+
+logs:  ## Follow container logs
+	$(ESIGN) logs -f
+
+status:  ## Show container status
+	$(ESIGN) status
+
+clean: stop  ## Remove container and generated signed PDFs
+	rm -f pdfs/output/*.pdf 2>/dev/null || true
+	@echo "Wyczyszczono kontener i pdfs/output/"
