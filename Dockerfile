@@ -74,13 +74,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libusb-1.0-0 usbutils \
     python3 python3-flask python3-pip python3-cryptography \
     # noVNC stack: virtual display + VNC + browser bridge + minimal WM + file manager
-    xvfb x11vnc novnc websockify fluxbox net-tools xterm pcmanfm \
+    xvfb x11vnc novnc websockify fluxbox net-tools xterm pcmanfm socat \
     # eDOSign (Java/JavaFX GTK) GUI runtime libraries
     libgtk-3-0 libxtst6 libxss1 libnss3 libxrender1 libxext6 libx11-6 \
     libgl1 libfontconfig1 libfreetype6 libxi6 libxrandr2 libxcursor1 \
     libxdamage1 libxcomposite1 libasound2 libcups2 libpango-1.0-0 \
     libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 libatk1.0-0 libatk-bridge2.0-0 \
     libxkbcommon0 libdbus-1-3 ca-certificates \
+    # PodpisGOV (JavaFX + dorkbox SystemTray) extra deps: AppIndicator tray +
+    # GTK sound module + dbus, otherwise it errors on tray init.
+    libcanberra-gtk-module libappindicator1 libayatana-appindicator3-1 \
+    libgtk2.0-0 dbus-x11 libxslt1.1 libxxf86vm1 \
     && pip3 install --no-cache-dir 'pyhanko[opentype]' python-pkcs11 \
     # endesive --no-deps: we use only pdf.verify (cryptography+asn1crypto already
     # present); its pykcs11 dep needs a C toolchain we don't want in runtime.
@@ -93,6 +97,14 @@ COPY --from=builder /install/usr/etc/cyberjack.conf.default /usr/etc/cyberjack.c
 
 # Official eDOSign qualified-signing app
 COPY --from=edosign /opt/edo-sign /opt/edo-sign
+
+# PodpisGOV (podpis.gov.pl) — NexU-style local HTTPS signing server on :8640
+# with a REST API. Self-contained (bundled JRE). Pre-downloaded into
+# gov/podpisgovpl/ (.gitkeep keeps the dir; contents gitignored, 285 MB).
+COPY gov/podpisgovpl/ /opt/PodpisGOV/
+RUN if [ -f /opt/PodpisGOV/PodpisGOV ]; then \
+        chmod +x /opt/PodpisGOV/PodpisGOV; echo "PodpisGOV bundled."; \
+    else echo "No PodpisGOV (pobierz z podpis.gov.pl do gov/podpisgovpl/)."; fi
 
 # Official e-Dowód PKCS#11 module, pre-extracted on the host into gov/edo-module/
 # (see scripts/extract-edo-module.sh). The dir always exists (.gitkeep) so this
@@ -140,6 +152,6 @@ COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 # 5000 = web upload UI, 6080 = noVNC (eDOSign GUI)
-EXPOSE 5000 6080
+EXPOSE 5000 6080 9640
 
 ENTRYPOINT ["/entrypoint.sh"]

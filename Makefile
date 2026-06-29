@@ -8,7 +8,7 @@ FILE        ?=
 DEFAULT_PDF ?= dokument.pdf
 
 .DEFAULT_GOAL := help
-.PHONY: help check-cert doctor install extract-module build run run-novnc web sign default test test-e2e stop restart restart-novnc logs status clean
+.PHONY: help check-cert doctor podpisgov install extract-module build run run-novnc web sign default test test-e2e stop restart restart-novnc logs status clean
 
 help:  ## Show this help
 	@echo "docker-esign — dostępne polecenia:"
@@ -43,10 +43,15 @@ build:  ## Build the Docker image
 
 stop:  ## Remove the running container
 	docker rm -f $(CONTAINER) 2>/dev/null || true
-	docker rm -f esign-web esign-edosign 2>/dev/null || true
+	docker rm -f esign-web esign-edosign esign-podpisgov 2>/dev/null || true
 
 run: stop  ## Run container (auto-detect reader; prints available modes)
 	$(ESIGN) run
+
+podpisgov: stop  ## Uruchom PodpisGOV (podpis.gov.pl) — REST :8640 + noVNC :6080
+	docker run -d --name esign-podpisgov --privileged $(shell [ -d /run/udev ] && echo "-v /run/udev:/run/udev:ro") \
+	  -v "$(PWD)/pdfs:/pdfs" -p 8640:9640 -p 6080:6080 -e ENABLE_PODPISGOV=1 $(IMAGE)
+	@echo "PodpisGOV:  otwórz podpis.gov.pl (https://localhost:8640) | dialogi: http://localhost:6080/vnc.html"
 
 run-novnc: stop  ## Run official eDOSign GUI via noVNC (http://localhost:6080)
 	$(ESIGN) run --novnc

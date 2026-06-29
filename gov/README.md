@@ -55,3 +55,21 @@ Działają wtedy: wykrywanie czytnika/karty, podpis programowy (PAdES,
 niekwalifikowany), walidacja (pyhanko + endesive), web UI i CLI. Podpis
 kwalifikowany e-Dowód wymaga oficjalnego eDOSign (powyżej) albo modułu
 PKCS#11 (`PKCS11_MODULE=` + `EDO_CAN=`).
+
+## PodpisGOV (podpis.gov.pl) — NOWE, web-serwer
+
+Nowsza oficjalna apka **PodpisGOV** (NexU/DSS) to lokalny serwer HTTPS na
+**:8640** z REST API — działa w Dockerze headless (REST), a dialogi PIN/wyboru
+certyfikatu (JavaFX) obsługujesz przez noVNC.
+
+```bash
+# rozpakuj pobrane z https://podpis.gov.pl do gov/podpisgovpl/
+make build
+make podpisgov     # → https://localhost:8640/rest/version  + noVNC :6080
+```
+
+Przepływ: otwierasz **podpis.gov.pl** w przeglądarce → łączy się z
+`https://localhost:8640` (port przekazany z kontenera) → PodpisGOV rozmawia z
+kartą; PIN wpisujesz w oknie (noVNC) lub na PIN-padzie. REST:
+`/rest/version` (bez auth), `/rest/certificates` (wymaga sesji z UI).
+Katalog `gov/podpisgovpl/*` jest w `.gitignore` (285 MB).

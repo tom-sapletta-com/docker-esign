@@ -51,6 +51,57 @@ check_reader_health() {
 }
 check_reader_health || true
 
+# ── PodpisGOV mode (podpis.gov.pl) ───────────────────────────────────────────
+# Runs the official PodpisGOV NexU-style local signing server on :8640 (HTTPS,
+# REST API). Its PIN / certificate dialogs are JavaFX, so we also start a
+# virtual display + noVNC (:6080) to interact with them. The browser flow is:
+# open podpis.gov.pl, which talks to https://localhost:8640 (forward this port).
+if [ "${ENABLE_PODPISGOV:-0}" = "1" ]; then
+    export DISPLAY=:0 HOME=/root
+    SCREEN="${NOVNC_GEOMETRY:-1280x800x24}"
+    step "Tryb PodpisGOV (podpis.gov.pl) + noVNC"
+    mkdir -p /root/.pksigner
+    Xvfb :0 -screen 0 "$SCREEN" -ac +extension RANDR >/tmp/xvfb.log 2>&1 &
+    sleep 2
+    fluxbox >/tmp/fluxbox.log 2>&1 &
+    sleep 1
+    x11vnc -display :0 -nopw -forever -shared -quiet -rfbport 5900 >/tmp/x11vnc.log 2>&1 &
+    sleep 1
+    websockify --web=/usr/share/novnc 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
+    ok "noVNC (dialogi PIN): http://localhost:6080/vnc.html"
+
+    if [ -x /opt/PodpisGOV/PodpisGOV ]; then
+        ok "Uruchamiam PodpisGOV (REST/HTTPS na :8640)…"
+        # dbus session — dorkbox SystemTray needs it, otherwise tray init can hang.
+        mkdir -p /run/dbus && dbus-daemon --system --fork 2>/dev/null || true
+        # -Djava.security.egd=urandom MUST be a real JVM arg (not JAVA_TOOL_OPTIONS,
+        # which the BELSOFT JRE doesn't always honour) — otherwise the first-run SSL
+        # keystore generation blocks on /dev/random and Spring Boot never starts.
+        # The launcher appends PodpisGOV.l4j.ini options BEFORE -jar, so write it there.
+        grep -q 'egd' /opt/PodpisGOV/PodpisGOV.l4j.ini 2>/dev/null || \
+            echo "-Djava.security.egd=file:/dev/./urandom" >> /opt/PodpisGOV/PodpisGOV.l4j.ini
+        # PodpisGOV binds 127.0.0.1:8640 only (NexU design); if 8640 is taken it
+        # falls back to 8641 — so socat must NOT use 8640/8641. It re-exposes
+        # 127.0.0.1:8640 on 0.0.0.0:9640 for Docker port-forward (host 8640 → 9640).
+        socat TCP-LISTEN:9640,fork,reuseaddr,bind=0.0.0.0 TCP:127.0.0.1:8640 \
+            >/tmp/socat.log 2>&1 &
+        ok "socat: host :8640 → PodpisGOV :8640 (otwórz podpis.gov.pl w przeglądarce)"
+        cd /opt/PodpisGOV
+        while true; do
+            ./PodpisGOV >>/tmp/podpisgov.log 2>&1 || {
+                warn "PodpisGOV zakończył się — ostatnie logi:"
+                grep -iE "started|error|exception|8640" /tmp/podpisgov.log | tail -8 | sed 's/^/  /'
+                warn "Restart za 3s…"
+            }
+            sleep 3
+        done
+    else
+        fail "Brak /opt/PodpisGOV — pobierz z podpis.gov.pl do gov/podpisgovpl/"
+        wait "$PCSCD_PID"
+    fi
+    exit 0
+fi
+
 # ── noVNC + eDOSign GUI mode ─────────────────────────────────────────────────
 # Runs the official PWPW eDOSign app on a virtual display, streamed to the
 # browser via noVNC. The smartcard is reachable through the pcscd started above,
@@ -68,6 +119,11 @@ if [ "${ENABLE_NOVNC:-0}" = "1" ]; then
     # noVNC web bridge → http://localhost:6080/vnc.html
     websockify --web=/usr/share/novnc 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
     ok "noVNC: http://localhost:6080/vnc.html  (eDOSign uruchamia się na pulpicie)"
+
+    # Upload service — wgraj PDF z przeglądarki do /pdfs/input/ podczas gdy
+    # eDOSign działa w sesji VNC. Port 5000.
+    python3 /webapp/upload.py >/tmp/upload.log 2>&1 &
+    ok "Upload: http://localhost:5000  (wgraj PDF → otwórz w eDOSign)"
 
     if [ -x /opt/edo-sign/bin/eDOSign ]; then
         ok "Uruchamiam eDOSign…"

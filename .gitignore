@@ -31,3 +31,9 @@ dokument.pdf
 # e-Dowód PKCS#11 module binaries (proprietary, extracted from gov installer)
 gov/edo-module/*.so*
 gov/edo-module/e-dowod_can
+
+# PodpisGOV app (large, from podpis.gov.pl)
+
+# PodpisGOV (podpis.gov.pl) — large bundled app, keep dir, ignore contents
+gov/podpisgovpl/*
+!gov/podpisgovpl/.gitkeep
