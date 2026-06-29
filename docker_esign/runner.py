@@ -109,11 +109,14 @@ class DockerEsignRunner:
             )
         return result.returncode
 
-    def _stop_existing(self) -> None:
+    def stop(self) -> None:
         subprocess.run(
             ["docker", "rm", "-f", self.config.container_name],
             capture_output=True,
         )
+
+    def _stop_existing(self) -> None:
+        self.stop()
 
     def status(self) -> str:
         result = subprocess.run(

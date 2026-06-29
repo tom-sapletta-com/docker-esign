@@ -60,21 +60,27 @@ def main() -> None:
 
     runner = DockerEsignRunner(config)
 
-    if args.command == "build":
-        ok = runner.build_image(args.dockerfile)
-        sys.exit(0 if ok else 1)
+    try:
+        if args.command == "build":
+            ok = runner.build_image(args.dockerfile)
+            sys.exit(0 if ok else 1)
 
-    elif args.command == "run":
-        if args.no_privileged:
-            config.privileged = False
-        rc = runner.run(sign_file=args.file)
-        sys.exit(rc)
+        elif args.command == "run":
+            if args.no_privileged:
+                config.privileged = False
+            rc = runner.run(sign_file=args.file)
+            sys.exit(rc)
 
-    elif args.command == "status":
-        print(runner.status())
+        elif args.command == "status":
+            print(runner.status())
 
-    elif args.command == "logs":
-        runner.logs(follow=args.follow, tail=args.tail)
+        elif args.command == "logs":
+            runner.logs(follow=args.follow, tail=args.tail)
+
+    except KeyboardInterrupt:
+        print("\n[esign] Przerwano.", file=sys.stderr)
+        runner.stop()
+        sys.exit(130)
 
 
 if __name__ == "__main__":
