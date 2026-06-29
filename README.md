@@ -13,164 +13,171 @@ Generated on 2026-06-29 using [openrouter/qwen/qwen3-coder-next](https://openrou
 
 ---
 
-Python package uruchamiający aplikację do podpisywania PDF w kontenerze Docker z przekazaniem czytnika kart (REINER SCT cyberJack) przez USB passthrough.
+Podpisywanie PDF kartą **e-Dowód** (REINER SCT cyberJack) w kontenerze Docker.
+Kontener ma własny `pcscd` + skompilowany sterownik `pcsc-cyberjack`, więc działa
+nawet gdy hostowy `pcscd` nie inicjalizuje czytnika (`libusb_open: -3` na Fedorze).
 
-## Problem
+Wbudowane są **dwie oficjalne aplikacje rządowe** do podpisu kwalifikowanego:
+- **eDOSign** (PWPW, JavaFX) — przez noVNC w przeglądarce
+- **PodpisGOV** (podpis.gov.pl, NexU/DSS) — lokalny serwer REST + noVNC
 
-Na Fedorze 44 `pcscd` nie inicjalizuje czytnika `0c4b:0501` — pojawia się `libusb_open: -3` i core dump. To obejście uruchamia Ubuntu w Dockerze ze swoim `pcscd`.
+oraz **podpis programowy** (pyhanko) do testów całego przepływu bez karty.
 
-## Wymagania
+---
 
-- Docker (≥ 20.10)
-- Python 3.9+
-- Czytnik REINER SCT cyberJack RFID comfort (`0c4b:0501`) podłączony do USB
-
-## Instalacja
-
-```bash
-pip install -e .
-```
-
-## Użycie
+## Co uruchomić — szybki start
 
 ```bash
-# Wykryj czytnik
-docker-esign detect
-
-# Zbuduj obraz Docker
-docker-esign build
-
-# Uruchom kontener (auto-wykrywa czytnik, domyślnie --privileged)
-docker-esign run
-
-# Podpisz konkretny plik (pdfs/input/ → pdfs/output/)
-docker-esign run --file dokument.pdf
-
-# Bez trybu uprzywilejowanego (tylko --device; karta może nie być wykryta)
-docker-esign run --no-privileged
-
-# GUI przez noVNC (http://localhost:6080)
-docker-esign run --novnc
-
-# Status / logi
-docker-esign status
-docker-esign logs
+make install          # pip install -e . (w .venv)
+make build            # zbuduj obraz Docker
+make doctor           # diagnoza: USB → pcscd → czytnik → karta → moduł → aplikacje
 ```
 
-### Interfejs webowy (upload → podpis → download)
+Potem wybierz tryb:
+
+| Polecenie | Co robi | Adres |
+|:--|:--|:--|
+| `make web` | webowy upload → podpis (software/PKCS#11) → download | http://localhost:5000 |
+| `make run-novnc` | **eDOSign** GUI w przeglądarce (podpis kwalifikowany) | http://localhost:6080/vnc.html |
+| `make podpisgov` | **PodpisGOV** (REST + dialogi przez noVNC) | https://localhost:8640 + :6080 |
+| `make sign FILE=x.pdf` | CLI: podpisz `pdfs/input/x.pdf` → `pdfs/output/` | — |
+| `make check-cert CAN=123456` | headless: stan czytnika/karty + diagnoza PACE | — |
+| `make test` | sekwencyjny test integracyjny (9 etapów) | — |
+
+`make help` pokazuje wszystkie polecenia.
+
+## Czy wszystko działa? (stan, uczciwie)
+
+| Funkcja | Status | Uwagi |
+|:--|:--|:--|
+| Wykrycie czytnika + karty (ATR) | ✅ działa | przez własny pcscd + cyberjack |
+| Podpis **programowy** (PAdES, niekwalifikowany) | ✅ działa | walidacja pyhanko **i** endesive; 64 testy e2e ✓ |
+| Walidacja + podgląd PDF (web) | ✅ działa | `/sign`, `/download`, `/preview` |
+| **eDOSign** GUI (noVNC) | ✅ działa | GUI się renderuje; CAN+PIN w aplikacji |
+| **PodpisGOV** REST (headless) | ✅ działa | `/rest/version` → 1.5.5.4 przez socat |
+| Moduł PKCS#11 e-Dowodu ładuje się | ✅ działa | `Manufacturer: PWPW S.A.` |
+| Podpis kwalifikowany **headless** (pyhanko + moduł) | ❌ **nie działa** | moduł zwraca `CKR_FUNCTION_NOT_SUPPORTED` na `C_SetCAN`; CAN idzie tylko przez GUI (eDOSign/PodpisGOV) |
+| Czytnik po wielu sesjach | ⚠️ bywa zacięty | „Open Port Failed" — **przełącz USB** (firmware) |
+
+**Wniosek:** podpis **kwalifikowany** e-Dowodem robisz przez **GUI** (eDOSign noVNC
+lub PodpisGOV) — tam podajesz CAN i PIN. Podpis **programowy** (do testów pipeline'u)
+działa w pełni headless.
+
+## Jak przetestować obie aplikacje
+
+### 0. Przygotowanie (raz)
+
+Pobierz oficjalne pliki z gov.pl i umieść w `gov/` (są w `.gitignore`):
+```
+gov/eDOSign-1.13.13.run      # eDOSign (gov.pl/web/mswia/oprogramowanie-do-pobrania)
+gov/e-dowod-4.3.4.run        # e-dowód menedżer (dostarcza moduł PKCS#11)
+gov/podpisgovpl/             # rozpakowany PodpisGOV (podpis.gov.pl)
+```
+```bash
+make extract-module   # wyciąga e-dowod-pkcs11-64.so z menedżera do gov/edo-module/
+make build            # wbudowuje eDOSign + PodpisGOV + moduł do obrazu
+make doctor           # potwierdź: [✓] czytnik, [✓] karta, [✓] moduł, [✓] eDOSign
+```
+
+Włóż kartę e-Dowód do czytnika. Jeśli `make doctor` pokaże **CZYTNIK ZACIĘTY** —
+odłącz i podłącz czytnik USB, powtórz.
+
+### A. eDOSign (PWPW) — przez noVNC
 
 ```bash
-docker compose up         # http://localhost:5000
+make run-novnc
+# otwórz w przeglądarce:  http://localhost:6080/vnc.html
+```
+W pulpicie uruchomi się eDOSign. Wskaż PDF z `/pdfs`, podaj **CAN** (6 cyfr z awersu
+karty) → wpisz **PIN** (na PIN-padzie czytnika lub w oknie) → podpis kwalifikowany.
+Plik wynikowy w `pdfs/`.
+
+```bash
+make logs                          # podgląd logów (docker logs -f esign-runner)
+make stop                          # zatrzymanie
 ```
 
-Wgrywasz PDF, a serwer w 4 krokach: sprawdza **czytnik** → wykrywa **kartę**
-(ATR) → **podpisuje** → **weryfikuje** podpis i pokazuje **podgląd** PDF.
+### B. PodpisGOV (podpis.gov.pl) — REST + noVNC
 
-## Tryby podpisu
+```bash
+make podpisgov
+# REST:    https://localhost:8640/rest/version   (powinno zwrócić wersję 1.5.5.4)
+# dialogi: http://localhost:6080/vnc.html
+```
+Przepływ docelowy: otwórz **https://podpis.gov.pl** w przeglądarce → łączy się z
+`https://localhost:8640` (przekazane z kontenera) → PodpisGOV rozmawia z kartą;
+PIN wpisujesz w oknie dialogowym (noVNC) lub na PIN-padzie.
+
+> **Uwaga:** PodpisGOV możesz też uruchomić **bezpośrednio na hoście** (`bash gov/podpisgovpl/PodpisGOV`).
+> Jeśli to robisz, host trzyma port 8640 — wtedy nie uruchamiaj jednocześnie wersji
+> kontenerowej (kolizja portu). Używasz jednej albo drugiej.
+
+### C. Diagnoza headless (bez GUI) — czy karta/certyfikat są OK
+
+```bash
+make check-cert CAN=<twój_CAN>
+```
+Rozróżnia (kody PACE + niezależny PC/SC): **BRAK CZYTNIKA** / **BRAK KARTY** /
+**CZYTNIK ZACIĘTY** / moduł nie steruje PACE przez API (→ użyj GUI). Potwierdza
+headlessowo, że czytnik, karta i moduł PWPW działają — więc brak okna PIN2 w GUI
+nie wynika ze sprzętu.
+
+## Podpis programowy (test pipeline'u bez karty)
+
+```bash
+make web      # http://localhost:5000  — upload PDF → podpis → walidacja → podgląd
+```
+4 kroki: **czytnik** → **karta** (ATR) → **podpisywanie** → **weryfikacja**
+(pyhanko + endesive). Bez karty/CAN-u używa certyfikatu programowego (niekwalifikowany,
+ale kryptograficznie prawidłowy — `intact=OK`).
 
 | Metoda | Kiedy | Wynik |
 |:--|:--|:--|
-| `pkcs11` | karta obecna + moduł PKCS#11 rozpoznaje kartę | podpis **kwalifikowany** |
-| `software` | brak karty/modułu | prawdziwy podpis PAdES certyfikatem self-signed (**niekwalifikowany**, ale `intact=OK`) |
+| `pkcs11` | karta + moduł rozpoznają (przez GUI) | podpis **kwalifikowany** |
+| `software` | brak karty/CAN-u | prawdziwy podpis PAdES self-signed (**niekwalifikowany**) |
 | `copy` | PDF nieczytelny dla pyhanko | kopia bez podpisu |
 
-Każdy podpis jest weryfikowany **dwoma niezależnymi bibliotekami**:
-**pyhanko** (integralność, ważność, zaufanie) oraz **endesive** (cross-check
-hash/podpis) — gdy obie potwierdzą integralność, pewność jest większa
-(odpowiedź zawiera pole `validation.endesive`).
-
-## Podpis kwalifikowany e-Dowód
-
-Stock `opensc-pkcs11.so` **nie rozpoznaje** karty e-Dowód (`Unsupported card`,
-historyczne bajty `GCPC` = aplet PWPW). Wymagany jest oficjalny stack z gov.pl:
-
-- **eDOSign** + **e-dowód menedżer** (`.run`, tylko 64-bit, Ubuntu/Debian/CentOS)
-  z [gov.pl/web/mswia/oprogramowanie-do-pobrania](https://www.gov.pl/web/mswia/oprogramowanie-do-pobrania)
-- Karta jest chroniona **PACEv2** — wymaga **CAN** (6 cyfr z karty) do nawiązania kanału.
-
-### Oficjalny eDOSign przez noVNC (zalecane dla podpisu kwalifikowanego)
-
-Obraz może wbudować oficjalną aplikację **eDOSign** (Java/JavaFX) i udostępnić jej
-GUI w przeglądarce przez noVNC. Karta jest przekazywana do kontenera, a Ty
-podpisujesz interaktywnie (CAN + PIN) w zaufanej, rządowej aplikacji.
+## Testy
 
 ```bash
-# Umieść instalatory w gov/ (z gov.pl):
-#   gov/eDOSign-1.13.13.run
-#   gov/e-dowod-4.3.4.run
-docker-esign build           # wbuduje eDOSign do obrazu
-docker-esign run --novnc     # uruchamia desktop z eDOSign w tle
-# → otwórz http://localhost:6080/vnc.html
-
-# lub:
-docker compose up edosign
-```
-
-Wymaga internetu (eDOSign pobiera listy TSL/CA przy starcie).
-
-### Alternatywnie: bezpośredni moduł PKCS#11
-
-```bash
-docker-esign run --file dokument.pdf \
-  -e PKCS11_MODULE=/usr/lib/e-dowod-pkcs11-64.so \
-  -e EDO_CAN=123456 -e SIGN_PIN=...
-```
-
-W interfejsie webowym (`ENABLE_WEB=1`) pola **CAN** i **PIN** są w formularzu.
-
-## Lub przez docker-compose
-
-```bash
-# Znajdź urządzenie
-lsusb | grep 0c4b:0501
-# Zaktualizuj docker-compose.yml → devices:
-docker compose up
-```
-
-## Struktura
-
-```
-docker_esign/
-  __init__.py     # eksport publiczny
-  config.py       # EsignConfig (dataclass)
-  usb.py          # wykrywanie czytnika przez lsusb
-  runner.py       # DockerEsignRunner (build/run/status/logs)
-  cli.py          # CLI: docker-esign detect|build|run|status|logs
-webapp/
-  app.py          # Flask: upload → /sign → /download → /preview
-  signing.py      # współdzielona logika: reader/card/sign/validate (PKCS#11 + software)
-tests/
-  test_e2e.py     # 60+ testów e2e (HTTP endpoints, sign, validate, preview)
-Dockerfile        # Ubuntu 22.04 + pcscd + opensc + pcsc-cyberjack + pyhanko
-entrypoint.sh     # start pcscd → tryb web | CLI signing (signing.py)
-docker-compose.yml
-pyproject.toml
+make test        # sekwencyjny: install → build → start → sign → validate → e2e (logi na każdym etapie)
+make test-e2e    # tylko pytest (64 testy e2e — endpointy HTTP, podpis, walidacja, podgląd)
 ```
 
 ## Diagnostyka
 
 ```bash
-make doctor    # sprawdza łańcuch: USB → pcscd → czytnik → karta → PKCS#11 → eDOSign
+make doctor    # USB → pcscd → czytnik → karta → moduł PKCS#11 → eDOSign — wskazuje warstwę problemu
 ```
+Na Fedorze/Ubuntu **nie** musisz naprawiać hostowego `pcscd` — kontener ma własny.
 
-Wskazuje warstwę problemu (USB / sterownik / karta / moduł / aplikacja),
-więc nie mylisz błędu czytnika z błędem certyfikatu. Na Fedorze **nie** musisz
-naprawiać hostowego pcscd — kontener ma własny.
+## Struktura
 
-## Testy
-
-```bash
-pip install pytest
-python3 -m pytest tests/        # uruchamia kontener i testuje pełny flow
+```
+docker_esign/        pakiet Python: CLI, runner Dockera, wykrywanie USB
+webapp/
+  app.py             Flask: upload → /sign → /download → /preview
+  signing.py         logika: reader/card/sign/validate (PKCS#11 + software + endesive)
+scripts/
+  doctor.sh          diagnoza łańcucha e-Dowód
+  check_cert.py      headless: stan czytnika/karty/PACE
+  extract-edo-module.sh   wyciąga moduł PKCS#11 z menedżera
+  integration.sh     sekwencyjny make test
+tests/test_e2e.py    64 testy e2e
+Dockerfile           Ubuntu 22.04 + pcscd + cyberjack + pyhanko/endesive
+                     + eDOSign + PodpisGOV + moduł e-Dowód + noVNC
+entrypoint.sh        tryby: web | CLI | --novnc (eDOSign) | PodpisGOV
+gov/                 oficjalne pliki gov.pl (gitignored) + README
 ```
 
 ## Znane ograniczenia
 
-- Docker **nie naprawia** błędu `libusb_open: -3` jeśli host nie może otworzyć urządzenia.
-  Testuj z `--privileged`; jeśli zadziała, ogranicz do `--device`.
-- Wersje `pcsc-lite` w kontenerze i w aplikacji muszą być zgodne.
-- Jeśli wymagane GUI — dodaj noVNC do Dockerfile (opcja `--novnc`).
-
+- **Podpis kwalifikowany headless** (sam skrypt, bez GUI) nie jest możliwy:
+  moduł e-Dowodu nie pozwala ustawić CAN przez API (`C_SetCAN` → `FUNCTION_NOT_SUPPORTED`);
+  CAN wstrzykuje wyłącznie oficjalne GUI (eDOSign/PodpisGOV przez kanał QSharedMemory).
+- Czytnik cyberJack bywa **zacięty** po sesji (firmware) — ratuje fizyczne przełączenie USB.
+- `gov/*` (instalatory ~190 MB, PodpisGOV ~285 MB) są w `.gitignore` — pobierasz je sam z gov.pl.
+- Obrazy bez plików `gov/*` budują się, ale bez eDOSign/PodpisGOV/modułu (działa tylko podpis programowy).
 
 ## License
 
