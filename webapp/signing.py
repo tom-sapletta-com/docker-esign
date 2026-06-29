@@ -36,10 +36,14 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 DEMO_CERT_PATH = Path(os.environ.get("DEMO_CERT_PATH", "/tmp/docker-esign-demo-signer.p12"))
 DEMO_CERT_PASSWORD = b"docker-esign"
 
-# Default PKCS#11 module. Override with PKCS11_MODULE for the official
-# e-Dowód middleware, e.g. /usr/lib/e-dowod-pkcs11-64.so
+# Default PKCS#11 module. Prefer the official e-Dowód module (bundled from the
+# e-dowód menedżer installer) when present, else fall back to OpenSC.
+# Override explicitly with the PKCS11_MODULE env var.
+EDO_PKCS11 = "/opt/edo-module/e-dowod-pkcs11-64.so"
+OPENSC_PKCS11 = "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so"
 DEFAULT_PKCS11 = os.environ.get(
-    "PKCS11_MODULE", "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so"
+    "PKCS11_MODULE",
+    EDO_PKCS11 if Path(EDO_PKCS11).exists() else OPENSC_PKCS11,
 )
 
 
@@ -134,13 +138,23 @@ def sign_pkcs11(in_path: Path, out_path: Path, pin: str = "",
         return False, "pyhanko/python-pkcs11 niedostępne"
     except Exception as e:
         msg = str(e)
-        if "TokenNotRecognised" in msg or "token not recognized" in msg.lower():
-            hint = (
-                "Karta nie rozpoznana przez ten moduł PKCS#11. "
-                "E-Dowód wymaga oficjalnego e-dowod-pkcs11-64.so (z eDOSign) "
-                "oraz CAN (PKCS11_MODULE=... EDO_CAN=...)."
+        is_edo = "e-dowod-pkcs11" in module
+        no_slot = any(s in msg.lower() for s in
+                      ("no slot", "token not present", "slot", "tokennotpresent"))
+        if is_edo and no_slot:
+            # The official module exposes no slots until the CAN is set via its
+            # vendor C_SetCAN call (done by the eDOSign GUI / e-dowod_can helper).
+            return False, (
+                "Oficjalny moduł e-Dowód załadowany, ale brak slotu — karta wymaga "
+                "ustawienia CAN przez PACE (funkcja C_SetCAN). Standardowe pyhanko "
+                "tego nie woła. Użyj eDOSign przez noVNC (make run-novnc) do podpisu "
+                "kwalifikowanego CAN+PIN."
             )
-            return False, hint
+        if "TokenNotRecognised" in msg or "token not recognized" in msg.lower():
+            return False, (
+                "Karta nie rozpoznana przez ten moduł PKCS#11 (opensc nie zna e-Dowodu). "
+                "Zbuduj obraz z gov/e-dowod-*.run, aby dołączyć oficjalny moduł."
+            )
         return False, f"Błąd PKCS#11: {msg}"
 
 

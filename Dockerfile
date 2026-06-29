@@ -54,6 +54,14 @@ RUN mkdir -p /usr/share/applications /opt/edo-sign && \
     fi
 
 
+# NOTE on the e-Dowód PKCS#11 module:
+# The official module (e-dowod-pkcs11-64.so) comes from the e-dowód menedżer
+# installer. That Qt installer crashes when stdin is /dev/null (as in a Docker
+# build), so it cannot be run at build time. Instead, extract it once on the
+# host with `make extract-module` (scripts/extract-edo-module.sh) into
+# gov/edo-module/, which the runtime stage COPYs below.
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Stage 3 — runtime
 # ─────────────────────────────────────────────────────────────────────────────
@@ -85,6 +93,21 @@ COPY --from=builder /install/usr/etc/cyberjack.conf.default /usr/etc/cyberjack.c
 
 # Official eDOSign qualified-signing app
 COPY --from=edosign /opt/edo-sign /opt/edo-sign
+
+# Official e-Dowód PKCS#11 module, pre-extracted on the host into gov/edo-module/
+# (see scripts/extract-edo-module.sh). The dir always exists (.gitkeep) so this
+# COPY never fails; it contains the module only when it has been extracted.
+COPY gov/edo-module/ /opt/edo-module/
+# Do NOT add /opt/edo-module to the global ld path — the bundled libcrypto.so.3
+# would shadow the system one and break other tools (EVP_ripemd160). The module
+# itself only needs libpcsclite (present); if it dlopens the bundled openssl it
+# finds it via its own directory. Just make the CAN helper executable.
+RUN if [ -f /opt/edo-module/e-dowod-pkcs11-64.so ]; then \
+        chmod +x /opt/edo-module/e-dowod_can 2>/dev/null || true; \
+        echo "e-Dowód PKCS#11 module bundled."; \
+    else \
+        echo "No e-Dowód PKCS#11 module (run 'make extract-module' to add it)."; \
+    fi
 
 # udev rules for REINER SCT cyberJack RFID comfort (0c4b:0501)
 RUN mkdir -p /etc/udev/rules.d && \

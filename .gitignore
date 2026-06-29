@@ -27,3 +27,7 @@ pdfs/input/
 *.log
 dokument.pdf
 *.pdf
+
+# e-Dowód PKCS#11 module binaries (proprietary, extracted from gov installer)
+gov/edo-module/*.so*
+gov/edo-module/e-dowod_can

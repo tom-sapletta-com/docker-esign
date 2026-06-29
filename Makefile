@@ -8,7 +8,7 @@ FILE        ?=
 DEFAULT_PDF ?= dokument.pdf
 
 .DEFAULT_GOAL := help
-.PHONY: help install build run run-novnc web sign default test test-e2e stop restart restart-novnc logs status clean
+.PHONY: help install extract-module build run run-novnc web sign default test test-e2e stop restart restart-novnc logs status clean
 
 help:  ## Show this help
 	@echo "docker-esign — dostępne polecenia:"
@@ -25,6 +25,9 @@ help:  ## Show this help
 
 install:  ## Install the Python package into .venv (editable)
 	$(PYTHON) -m pip install -e .
+
+extract-module:  ## Extract e-Dowód PKCS#11 module from gov/e-dowod-*.run into gov/edo-module/
+	bash scripts/extract-edo-module.sh
 
 build:  ## Build the Docker image
 	$(ESIGN) build
